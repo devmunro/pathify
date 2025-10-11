@@ -232,6 +232,7 @@ pathify-app/*.apk
 pathify-app/*.aab
 pathify-app/*.app
 pathify-app/*.ipa
+pathify-app/expo-env.d.ts
 
 # Env / secrets
 pathify-app/.env
