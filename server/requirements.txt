@@ -6,7 +6,6 @@ gunicorn==25.1.0
 # Database
 motor==3.7.1
 pydantic==2.10.4
-pydantic_core==2.27.2
 
 # Auth & Security
 PyJWT==2.10.1
