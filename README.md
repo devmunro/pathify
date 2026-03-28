@@ -4,7 +4,7 @@
 
 Pathify is a modern hiking and adventure companion app designed for explorers. Discover breathtaking trails, plan custom routes with precision, and track your outdoor journeys in a sleek, professional interface.
 
-![Pathify Showcase](https://github.com/user-attachments/assets/830f50ff-a6d3-4e1b-834e-2e38532cad8a)
+<img src="https://github.com/user-attachments/assets/830f50ff-a6d3-4e1b-834e-2e38532cad8a" width="500" alt="Pathify Showcase" />
 
 ## ✨ Features
 
