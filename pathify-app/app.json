@@ -1,11 +1,12 @@
 {
   "expo": {
-    "name": "app",
-    "slug": "app",
+    "owner": "devmunro",
+    "name": "pathify",
+    "slug": "pathify",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "app",
+    "scheme": "pathify",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
@@ -29,6 +30,7 @@
     },
     "plugins": [
       "expo-router",
+      "@rnmapbox/maps",
       [
         "expo-splash-screen",
         {
@@ -40,6 +42,12 @@
             "backgroundColor": "#000000"
           }
         }
+      ],
+      [
+        "@rnmapbox/maps",
+        {
+          "RNMapboxMapsImpl": "mapbox"
+        }
       ]
     ],
     "experiments": {
@@ -49,7 +57,7 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "66266d92-ffba-481f-afef-822ddd9e6e4b"
+        "projectId": "0f9978a9-0f5d-4165-a697-205bb1da02d9"
       }
     }
   }
