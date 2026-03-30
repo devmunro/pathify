@@ -102,6 +102,7 @@ async def create_hike(hike: HikeCreate, current_user=Depends(get_current_user)):
 # Update an existing hike
 # -----------------------------
 @router.put("/hikes/{hike_id}")
+
 async def update_hike(hike_id: str, hike: HikeUpdate, current_user=Depends(get_current_user)):
     """
     Update an existing hike for the logged-in user.
@@ -276,6 +277,37 @@ async def get_my_hikes(current_user=Depends(get_current_user)):
         hike.setdefault("cheers", [])
         hikes.append(HikeOut(**hike))
     return hikes
+
+
+# -----------------------------
+# Get a single hike
+# -----------------------------
+@router.get("/detail/{hike_id}", response_model=HikeOut)
+async def get_hike(hike_id: str, current_user=Depends(get_current_user)):
+    """
+    Retrieve a specific hike for the logged-in user.
+    """
+    try:
+        hike = await db.hikes.find_one({
+            "_id": ObjectId(hike_id),
+            "user_id": ObjectId(current_user["user_id"])
+        })
+        if not hike:
+            raise HTTPException(status_code=404, detail="Hike not found")
+        
+        hike["id"] = str(hike["_id"])
+        hike.setdefault("distance_km", 0.0)
+        hike.setdefault("elevation_gain_m", 0.0)
+        hike.setdefault("terrain_tags", [])
+        hike.setdefault("is_live", False)
+        hike.setdefault("share_id", None)
+        hike.setdefault("path", [])
+        hike.setdefault("cheers", [])
+        return HikeOut(**hike)
+    except Exception as e:
+        if isinstance(e, HTTPException): raise e
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 
 # -----------------------------

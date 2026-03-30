@@ -15,6 +15,8 @@ export function useHikeRecording() {
   const {
     isRecording,
     isPaused,
+    isLocked,
+    setIsLocked,
     recordedRoute,
     currentDistance,
     elapsedTime,
@@ -95,6 +97,8 @@ export function useHikeRecording() {
   return {
     isRecording,
     isPaused,
+    isLocked,
+    setIsLocked,
     error,
     setIsPaused: (val: boolean) => val ? pauseRecording() : resumeRecording(),
     recordedRoute,

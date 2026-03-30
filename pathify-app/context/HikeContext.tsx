@@ -34,6 +34,8 @@ interface HikeContextType {
   startTime: number | null;
   elapsedTime: number;
   totalElevationGain: number;
+  isLocked: boolean;
+  setIsLocked: (locked: boolean) => void;
   startRecording: () => Promise<void>;
   pauseRecording: () => void;
   resumeRecording: () => void;
@@ -43,9 +45,12 @@ interface HikeContextType {
 
 const HikeContext = createContext<HikeContextType | undefined>(undefined);
 
+const ALTITUDE_ALPHA = 0.15; // More aggressive smoothing for altitude (longer memory)
+
 export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
   const [recordedRoute, setRecordedRoute] = useState<number[][]>([]);
   const [currentDistance, setCurrentDistance] = useState(0);
   const [startTime, setStartTime] = useState<number | null>(null);
@@ -54,6 +59,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   
   const lastLocation = useRef<number[] | null>(null);
   const emaLocation = useRef<number[] | null>(null);
+  const elevationHistory = useRef<number[]>([]);
   const [totalElevationGain, setTotalElevationGain] = useState(0);
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
@@ -127,8 +133,13 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Timer logic for elapsed time (only active when not paused)
   useEffect(() => {
     if (isRecording && !isPaused) {
+      // Calculate a "virtual" start time that accounts for time already elapsed
+      const virtualStartTime = Date.now() - (elapsedTime * 1000);
+      
       timerRef.current = setInterval(() => {
-        setElapsedTime(prev => prev + 1);
+        const now = Date.now();
+        const totalElapsed = Math.floor((now - virtualStartTime) / 1000);
+        setElapsedTime(totalElapsed);
       }, 1000);
     } else {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -137,6 +148,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [isRecording, isPaused]);
+
+  const lastHapticDistance = useRef(0);
+  const lastHapticElevation = useRef(0);
 
   const handleNewLocation = (coords: any) => {
     if (!isRecording || isPaused) return;
@@ -147,10 +161,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!emaLocation.current) {
       emaLocation.current = [longitude, latitude, altitude || 0];
     } else {
+      // Mixed smoothing: Standard for lat/lng, aggressive for altitude
       emaLocation.current = [
         (longitude * ALPHA) + (emaLocation.current[0] * (1 - ALPHA)),
         (latitude * ALPHA) + (emaLocation.current[1] * (1 - ALPHA)),
-        ((altitude || 0) * ALPHA) + (emaLocation.current[2] * (1 - ALPHA))
+        ((altitude || 0) * ALTITUDE_ALPHA) + (emaLocation.current[2] * (1 - ALTITUDE_ALPHA))
       ];
     }
     
@@ -160,12 +175,42 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const d = getDistance(lastLocation.current[1], lastLocation.current[0], currLat, currLng);
       // Only record if moved more than 5 meters to filter horizontal jitter
       if (d > 5) { 
-        setCurrentDistance(p => p + d); 
+        const newDistance = currentDistance + d;
+        setCurrentDistance(newDistance); 
         
-        // Vertical gain logic with threshold (filter vertical jitter)
+        // --- ENHANCED ELEVATION FILTERING ---
+        // 1. Vertical Speed Cap: Human hikers rarely climb > 0.5m/s (2.5m per 5s)
         const vDiff = currAlt - lastLocation.current[2];
-        if (vDiff > 1.5) { // 1.5m threshold for genuine ascent
-          setTotalElevationGain(p => p + vDiff);
+        const timeDiff = (Date.now() - lastUpdateTime) / 1000;
+        const maxExpectedClimb = Math.max(1.5, timeDiff * 0.6); // Base 1.5m or 0.6 m/s
+        
+        if (Math.abs(vDiff) < maxExpectedClimb) {
+           // 2. Ascent Hysteresis: Store in history to confirm it's not noise
+           elevationHistory.current.push(currAlt);
+           if (elevationHistory.current.length > 3) elevationHistory.current.shift();
+           
+           // Only count gain if the last 3 points show a consistent trend above a threshold
+           const avgAlt = elevationHistory.current.reduce((a, b) => a + b, 0) / elevationHistory.current.length;
+           const historicalDiff = avgAlt - lastLocation.current[2];
+           
+           if (historicalDiff > 1.0) { // genuine ascent threshold
+             const newElevationGain = totalElevationGain + historicalDiff;
+             setTotalElevationGain(newElevationGain);
+             
+             // Haptic Milestones for elevation
+             if (newElevationGain - lastHapticElevation.current >= 100) {
+               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+               lastHapticElevation.current = Math.floor(newElevationGain / 100) * 100;
+             }
+           }
+        } else {
+          console.log(`[HikeContext] Filtering vertical noise: ${vDiff.toFixed(1)}m jump`);
+        }
+
+        // Haptic Milestones for distance
+        if (newDistance - lastHapticDistance.current >= 1000) {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          lastHapticDistance.current = Math.floor(newDistance / 1000) * 1000;
         }
 
         const timestamp = new Date().toISOString();
@@ -177,7 +222,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const timestamp = new Date().toISOString();
       lastLocation.current = [currLng, currLat, currAlt]; 
       setRecordedRoute([[currLng, currLat, currAlt, timestamp as any]]); 
+      elevationHistory.current = [currAlt];
       setLastUpdateTime(Date.now());
+      lastHapticDistance.current = 0;
+      lastHapticElevation.current = 0;
     }
   };
 
@@ -211,8 +259,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setElapsedTime(0);
     setIsRecording(true);
     setIsPaused(false);
+    setIsLocked(false);
     lastLocation.current = null;
     emaLocation.current = null;
+    elevationHistory.current = [];
     
     await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
       accuracy: Location.Accuracy.BestForNavigation,
@@ -241,6 +291,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const finishRecording = async () => {
     setIsRecording(false);
     setIsPaused(false);
+    setIsLocked(false);
     try {
       await Location.stopLocationUpdatesAsync(LOCATION_TRACKING_TASK);
     } catch (e) {
@@ -252,7 +303,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <HikeContext.Provider value={{
-      isRecording, isPaused, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain,
+      isRecording, isPaused, isLocked, setIsLocked, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain,
       startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime
     }}>
       {children}

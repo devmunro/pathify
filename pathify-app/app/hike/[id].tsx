@@ -27,12 +27,13 @@ export default function HikeDetails() {
 
   useEffect(() => {
     const fetchHike = async () => {
+      if (!id) return;
       try {
-        const activity = await api.hikes.getActivity();
-        const found = activity.items.find((h: any) => h.id === id);
+        const found = await api.hikes.get(id as string);
         setHike(found);
       } catch (e) {
-        console.error(e);
+        console.error("Failed to fetch hike details:", e);
+        showToast("Could not load hike details", "error");
       } finally {
         setLoading(false);
       }

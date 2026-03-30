@@ -268,6 +268,14 @@ export const api = {
       return data;
     },
     /**
+     * Fetch a single hike by ID.
+     */
+    get: async (hikeId: string) => {
+      console.log(`[API] HIKES.GET: ${hikeId}`);
+      const { data } = await api.get(`/hike/detail/${hikeId}`);
+      return data;
+    },
+    /**
      * Create a new recorded hike.
      */
     create: async (hikeData: { 

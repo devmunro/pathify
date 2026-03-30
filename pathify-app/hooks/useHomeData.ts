@@ -45,72 +45,96 @@ export function useHomeData() {
   };
 
   /**
-   * Loads initial user data from local storage for instant UI.
+   * Loads initial user data and cached content from local storage for instant UI.
    */
-  const loadInitialUser = useCallback(async () => {
-    const cachedUser = await AsyncStorage.getItem("user_info");
-    if (cachedUser) {
-      setUser(JSON.parse(cachedUser));
+  const loadInitialData = useCallback(async () => {
+    try {
+      const CACHE_PREFIX = "pathify_cache_";
+      
+      // 1. Load User Info
+      const cachedUser = await AsyncStorage.getItem("user_info");
+      if (cachedUser) setUser(JSON.parse(cachedUser));
+
+      // 2. Load Cached Featured Hike
+      const cachedFeatured = await AsyncStorage.getItem(`${CACHE_PREFIX}/editor/featured`);
+      if (cachedFeatured) {
+        const { data } = JSON.parse(cachedFeatured);
+        if (data && data.length > 0) setFeaturedHike(data[0]);
+      }
+
+      // 3. Load Cached Nearby Hikes (Try to find any cached nearby results)
+      const allKeys = await AsyncStorage.getAllKeys();
+      const nearbyKey = allKeys.find(k => k.startsWith(`${CACHE_PREFIX}/editor/nearby`));
+      if (nearbyKey) {
+        const cachedNearby = await AsyncStorage.getItem(nearbyKey);
+        if (cachedNearby) {
+          const { data } = JSON.parse(cachedNearby);
+          if (data) setNearbyHikes(data);
+        }
+      }
+    } catch (e) {
+      console.warn("[useHomeData] Error loading initial cache:", e);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   const loadData = useCallback(async (isManualRefresh = false) => {
     try {
-      // MINIMAL FETCHING STRATEGY:
-      // Only auto-fetch if we have absolutely no data (initial load).
-      // All other updates must be via manual refresh (Pull-to-Refresh).
-      if (!isManualRefresh && featuredHike) {
-        setLoading(false);
-        return;
-      }
-
       if (isManualRefresh) setRefreshing(true);
-      else setLoading(true);
       setError(null);
       
-      // 1. Fetch User Profile
-      const userProfile = await api.users.me();
-      if (userProfile) setUser(userProfile);
-
-      // 2. Fetch Featured Hikes
-      const { data: featured, fromCache: featuredStale } = await api.get("/editor/featured");
-      if (featured && featured.length > 0) {
-        setFeaturedHike(featured[0]);
+      // 1. Independent Fetch: User Profile
+      try {
+        const userProfile = await api.users.me();
+        if (userProfile) setUser(userProfile);
+      } catch (err) {
+        console.warn("[useHomeData] Profile fetch failed:", err);
       }
-      setIsStale(featuredStale);
 
-      // 3. Dynamic Location Search
-      const coords = await requestLocationPermission();
-      if (coords) {
-        setUserCoords(coords);
-        
-        // Only fetch nearby if we explicitly refreshing or have none
-        if (isManualRefresh || nearbyHikes.length === 0) {
+      // 2. Independent Fetch: Featured Hikes
+      try {
+        const { data: featured, fromCache: featuredStale } = await api.get("/editor/featured");
+        if (featured && featured.length > 0) {
+          setFeaturedHike(featured[0]);
+        }
+        if (featuredStale) setIsStale(true);
+      } catch (err) {
+        console.warn("[useHomeData] Featured fetch failed:", err);
+      }
+
+      // 3. Independent Fetch: Location & Nearby
+      try {
+        const coords = await requestLocationPermission();
+        if (coords) {
+          setUserCoords(coords);
           const { data: nearby, fromCache: nearbyStale } = await api.get(`/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`);
-          setNearbyHikes(nearby);
+          if (nearby) setNearbyHikes(nearby);
           if (nearbyStale) setIsStale(true);
         }
+      } catch (err) {
+        console.warn("[useHomeData] Nearby/Location fetch failed:", err);
       }
 
       lastFetchRef.current = Date.now();
     } catch (err: any) {
-      console.error("Failed to load home data:", err);
-      // If we already have user data (from initial load or previous fetch), don't show full error screen
-      if (!user) {
-        setError(err instanceof PathifyError ? err : new PathifyError("Unexpected error occurred"));
+      console.error("Critical error in loadData:", err);
+      // Only set error if we have NO data at all
+      if (!user && !featuredHike) {
+        setError(err instanceof PathifyError ? err : new PathifyError("Offline. No cached data available.", 0, "NETWORK"));
       } else {
-        showToast("Offline. Using cached data.", "error");
+        showToast("Offline mode. Using cached data.", "error");
       }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [showToast, featuredHike]); // Depend on featuredHike to know if we have content
+  }, []);
 
   useEffect(() => {
-     loadInitialUser();
+     loadInitialData();
      loadData();
-  }, [loadInitialUser, loadData]);
+  }, [loadInitialData, loadData]);
 
   const toggleFave = async (hikeId: string) => {
     try {
