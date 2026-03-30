@@ -68,11 +68,11 @@ export default function Home() {
     return <HomeSkeleton />;
   }
 
-  if (error && !user) {
+  if (error && !user && !featuredHike) {
     return (
       <ErrorState 
-        title={error.type === "NETWORK" ? "Network Unreachable" : "Service Error"}
-        message={error.message}
+        title={error.type === "NETWORK" ? "Offline & No Cache" : "Service Error"}
+        message={error.type === "NETWORK" ? "We couldn't reach the forest server and have no cached data to show." : error.message}
         onRetry={loadData}
       />
     );

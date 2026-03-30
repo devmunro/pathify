@@ -31,6 +31,8 @@ export default function FavoriteRoutesScreen() {
   const [favedHikes, setFavedHikes] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<"saved" | "favorites">("saved");
   const [loading, setLoading] = useState(true);
+  const [hasLoadedPlanned, setHasLoadedPlanned] = useState(false);
+  const [hasLoadedFaved, setHasLoadedFaved] = useState(false);
   const isFocused = useIsFocused();
   const { showToast } = useToast();
 
@@ -38,8 +40,8 @@ export default function FavoriteRoutesScreen() {
     try {
       // If we already have data for the active tab and it's not a force refresh, skip
       if (!forceRefresh) {
-        if (activeTab === "saved" && plannedHikes.length > 0) return;
-        if (activeTab === "favorites" && favedHikes.length > 0) return;
+        if (activeTab === "saved" && hasLoadedPlanned) return;
+        if (activeTab === "favorites" && hasLoadedFaved) return;
       }
 
       setLoading(true);
@@ -49,11 +51,13 @@ export default function FavoriteRoutesScreen() {
         const faves = await api.users.getFaves();
         const favedItems = faves.map((h: any) => ({ ...h, savedType: "faved" }));
         setFavedHikes(favedItems.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+        setHasLoadedFaved(true);
       } else {
         // 2. Fetch User-Planned Hikes (Saved)
         const userPlanned = await api.hikes.getUserPlanned();
         const plannedItems = userPlanned.map((h: any) => ({ ...h, savedType: "planned" }));
         setPlannedHikes(plannedItems.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+        setHasLoadedPlanned(true);
       }
     } catch (e) {
       console.error("Failed to load saved routes:", e);

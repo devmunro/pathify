@@ -93,8 +93,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const contextValue = React.useMemo(() => ({ showToast }), [showToast]);
+  
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
       {visible && (
         <Animated.View 

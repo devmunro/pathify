@@ -31,13 +31,29 @@ export default function SettingsScreen() {
   );
 
   const handleSync = async () => {
+    // 1. Check Connectivity first
+    let isOffline = false;
+    try {
+      const controller = new AbortController();
+      const id = setTimeout(() => controller.abort(), 3000);
+      await fetch("https://www.google.com", { method: 'HEAD', mode: 'no-cors', signal: controller.signal });
+      clearTimeout(id);
+    } catch (e) {
+      isOffline = true;
+    }
+
+    if (isOffline) {
+      showToast("Cannot sync while offline. Please connect to the internet.", "error");
+      return;
+    }
+
     setSyncing(true);
     try {
       await syncManager.processQueue();
       await checkSyncQueue();
       showToast("Sync completed!", "success");
     } catch (e) {
-      showToast("Sync failed. Are you online?", "error");
+      showToast("Sync failed. Check your connection.", "error");
     } finally {
       setSyncing(false);
     }
@@ -93,7 +109,7 @@ export default function SettingsScreen() {
               disabled={syncing}
             >
               <Ionicons name="sync" size={24} color={THEME.secondary} />
-              <View style={{ flex: 1, marginLeft: 15 }}>
+              <View style={{ flex: 1, marginLeft: 15, gap: 2 }}>
                 <Text style={[styles.menuText, { color: THEME.secondary, marginLeft: 0 }]}>
                    {syncing ? "Syncing..." : "Pending Sync"}
                 </Text>
@@ -186,7 +202,6 @@ const styles = StyleSheet.create({
     borderBottomColor: THEME.surface_container 
   },
   menuText: { 
-    flex: 1, 
     fontFamily: THEME.fonts.title,
     fontSize: 16, 
     fontWeight: "600", 
@@ -195,10 +210,15 @@ const styles = StyleSheet.create({
   },
   syncItem: {
     backgroundColor: THEME.surface_container_low,
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
+    paddingVertical: 24, // Increased from 18 (inherited)
     borderRadius: THEME.radius.lg,
-    marginBottom: 16,
+    marginBottom: 20,
     borderBottomWidth: 0,
+    elevation: 2,
+    shadowColor: "#000",
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
   },
   syncSubtext: {
     fontFamily: THEME.fonts.body,

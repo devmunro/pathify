@@ -5,14 +5,21 @@ import { View, StyleSheet, Alert } from "react-native";
 import { useHike } from "../../context/HikeContext";
 
 export default function TabsLayout() {
-  const { isRecording } = useHike();
+  const { isRecording, isLocked } = useHike();
 
   const handleTabPress = (e: any) => {
+    if (isLocked) {
+      e.preventDefault();
+      // Silently block or could play a subtle haptic/toast if needed, 
+      // but "Lock" usually implies "unresponsive to accidental touches".
+      return;
+    }
+    
     if (isRecording) {
       e.preventDefault();
       Alert.alert(
         "Recording in Progress",
-        "Please stop or pause your recording before navigating away to other tabs.",
+        "You must finish hike first.",
         [{ text: "Back to Map", style: "cancel" }]
       );
     }
