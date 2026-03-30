@@ -1,5 +1,5 @@
 import React from "react";
-import Mapbox, { ShapeSource, LineLayer, CircleLayer, UserLocation } from "@rnmapbox/maps";
+import Mapbox, { ShapeSource, LineLayer, CircleLayer } from "@rnmapbox/maps";
 import { THEME } from "@/constants/Theme";
 
 interface RecordingLayerProps {
@@ -18,8 +18,6 @@ export const RecordingLayer: React.FC<RecordingLayerProps> = ({
 }) => {
   return (
     <>
-      <UserLocation visible={true} animated={true} />
-      
       <ShapeSource 
         id="recorded-source" 
         shape={{ 
@@ -27,7 +25,10 @@ export const RecordingLayer: React.FC<RecordingLayerProps> = ({
           features: [{ 
             type: "Feature", 
             properties: {}, 
-            geometry: { type: "LineString", coordinates: recordedRoute } 
+            geometry: { 
+              type: "LineString", 
+              coordinates: recordedRoute.map(p => p.slice(0, 3)) 
+            } 
           }] 
         }}
       >
@@ -47,7 +48,10 @@ export const RecordingLayer: React.FC<RecordingLayerProps> = ({
           shape={{ 
             type: "Feature", 
             properties: {}, 
-            geometry: { type: "Point", coordinates: startPoint } 
+            geometry: { 
+              type: "Point", 
+              coordinates: startPoint.slice(0, 3) 
+            } 
           }}
         >
           <CircleLayer 

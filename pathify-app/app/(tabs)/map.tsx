@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import React, { useEffect, useState, useRef, useMemo, useCallback } from "react";
 import { View, StyleSheet, Alert } from "react-native";
 import Mapbox, {
   MapView,
@@ -9,6 +9,7 @@ import Mapbox, {
   RasterDemSource,
   SkyLayer,
   UserLocation,
+  LocationPuck,
   Atmosphere,
   HillshadeLayer,
   CircleLayer,
@@ -16,7 +17,7 @@ import Mapbox, {
 } from "@rnmapbox/maps";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useToast } from "../../components/ToastProvider";
 
 // Sub-components
@@ -58,12 +59,30 @@ export default function MapScreen() {
   
   const mapRef = useRef<Mapbox.MapView>(null);
   const cameraRef = useRef<Camera>(null);
+  
+  const [deviceHeading, setDeviceHeading] = useState(0);
+  const [currentZoom, setCurrentZoom] = useState(18);
+
+  useEffect(() => {
+    let subscription: any;
+    const startHeadingWatch = async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') return;
+      subscription = await Location.watchHeadingAsync((data) => {
+        setDeviceHeading(data.magHeading);
+      });
+    };
+    startHeadingWatch();
+    return () => subscription?.remove();
+  }, []);
 
   // Custom Hooks
   const {
     isRecording,
     isPaused,
     setIsPaused,
+    isLocked,
+    setIsLocked,
     recordedRoute,
     currentDistance,
     elapsedTime,
@@ -123,6 +142,14 @@ export default function MapScreen() {
     return (Date.now() - lastUpdateTime) > 20000; // 20 seconds without movement > 5m
   }, [isRecording, isPaused, lastUpdateTime]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!params.latitude && !params.longitude) {
+        centerOnUser();
+      }
+    }, [params.latitude, params.longitude])
+  );
+
   useEffect(() => {
     if (params.selectedRoute) {
       const parsed = JSON.parse(params.selectedRoute as string);
@@ -134,11 +161,14 @@ export default function MapScreen() {
        if (cameraRef.current) {
          cameraRef.current.setCamera({ 
            centerCoordinate: [lng, lat], 
-           zoomLevel: 14.5, 
            animationDuration: 1000 
          });
+         setCurrentZoom(18);
        }
        if (params.autoStart === "true") handleStartRecording();
+    } else {
+      // If no specific coordinates provided, center on user
+      centerOnUser();
     }
   }, [params.selectedRoute, params.latitude, params.longitude, params.autoStart]);
 
@@ -150,13 +180,29 @@ export default function MapScreen() {
 
   const centerOnUser = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const loc = await Location.getCurrentPositionAsync({});
+    
+    // First, try to snap to last known position for immediate response
+    try {
+      const lastLoc = await Location.getLastKnownPositionAsync({});
+      if (lastLoc && cameraRef.current) {
+        cameraRef.current.setCamera({ 
+          centerCoordinate: [lastLoc.coords.longitude, lastLoc.coords.latitude], 
+          animationDuration: 0 // Instant snap
+        });
+        setCurrentZoom(19);
+      }
+    } catch (e) {
+      console.log("Could not get last known position", e);
+    }
+
+    // Then, get fresh position and animate smoothly
+    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
     if (cameraRef.current) {
       cameraRef.current.setCamera({ 
         centerCoordinate: [loc.coords.longitude, loc.coords.latitude], 
-        zoomLevel: 15, 
         animationDuration: 1000 
       });
+      setCurrentZoom(20);
     }
   };
 
@@ -178,6 +224,14 @@ export default function MapScreen() {
     resetPlanning();
   };
 
+  const [viewPitch, setViewPitch] = useState(0);
+
+  useEffect(() => {
+    // Sync pitch when viewMode changes manually
+    if (viewMode === "2d") setViewPitch(0);
+    else if (viewPitch < 45) setViewPitch(75); // Jump to 75 if switching to 3D from flat
+  }, [viewMode]);
+
   return (
     <View style={styles.container}>
       <MapView 
@@ -188,22 +242,31 @@ export default function MapScreen() {
         attributionEnabled={false} 
         compassEnabled={false} 
         scaleBarEnabled={false} 
+        pitchEnabled={!isLocked && viewMode === "3d"} // Only allow pitch adjustment in 3D and if not locked
         onDidFinishLoadingStyle={() => setIsStyleLoaded(true)} 
         onPress={onMapPress}
         onCameraChanged={(e) => {
-          const { heading } = e.properties as any;
+          const { heading, pitch } = e.properties as any;
           setMapBearing(heading ?? 0);
+          if (pitch !== undefined) setViewPitch(pitch);
         }}
       >
         <Camera 
           ref={cameraRef} 
-          defaultSettings={{ centerCoordinate: initialCenter, zoomLevel: 14, pitch: 45 }} 
-          followUserLocation={isRecording} 
-          followUserMode={Mapbox.UserTrackingMode.Follow} 
-          pitch={viewMode === "2d" ? 0 : 45} 
+          defaultSettings={{ centerCoordinate: initialCenter, zoomLevel: 18, pitch: 0 }} 
+          followUserLocation={!params.latitude && !params.longitude} 
+          followUserMode={viewMode === "3d" ? Mapbox.UserTrackingMode.FollowWithHeading : Mapbox.UserTrackingMode.Follow} 
+          followZoomLevel={currentZoom}
+          pitch={viewPitch}
+          animationDuration={1000} 
         />
         {isStyleLoaded && (
           <>
+            <LocationPuck 
+              puckBearingEnabled 
+              puckBearing="heading" 
+              pulsing={{ isEnabled: true }} 
+            />
             <MapViewLayer viewMode={viewMode} />
             <GuidedRouteLayer guidedRoute={guidedRoute} />
             <RecordingLayer 
@@ -224,6 +287,8 @@ export default function MapScreen() {
         isRecording={isRecording}
         isPaused={isPaused}
         setIsPaused={setIsPaused}
+        isLocked={isLocked}
+        setIsLocked={setIsLocked}
         isPlanning={isPlanning}
         setIsPlanning={setIsPlanning}
         isSnapToPath={isSnapToPath}
@@ -231,6 +296,7 @@ export default function MapScreen() {
         showStatsBox={showStatsBox}
         setShowStatsBox={setShowStatsBox}
         mapBearing={mapBearing}
+        deviceHeading={deviceHeading}
         viewMode={viewMode}
         setViewMode={setViewMode}
         mapStyle={mapStyle}
@@ -256,7 +322,7 @@ export default function MapScreen() {
         guidedRoute={guidedRoute}
         setGuidedRoute={setGuidedRoute}
         isStalled={isStalled}
-        elevationData={elevationData}
+        elevationData={isRecording ? recordedRoute.map(p => p[2]) : elevationData}
         totalElevationGain={isRecording ? recordingElevationGain : planningElevationGain}
         MapboxStyles={Mapbox.StyleURL}
       />

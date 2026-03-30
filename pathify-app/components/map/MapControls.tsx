@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { View, StyleSheet, TouchableOpacity, Text, Animated, Alert } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 import { THEME } from "../../constants/Theme";
 import { ElevationSparkline } from "./ElevationSparkline";
 
@@ -10,6 +11,9 @@ interface MapControlsProps {
   /** Whether the current recording is paused */
   isPaused: boolean;
   setIsPaused: (val: boolean) => void;
+  /** Whether the controls are locked to prevent accidental touches */
+  isLocked: boolean;
+  setIsLocked: (val: boolean) => void;
   /** Whether the user is in route planning mode */
   isPlanning: boolean;
   setIsPlanning: (val: boolean) => void;
@@ -21,6 +25,8 @@ interface MapControlsProps {
   setShowStatsBox: (val: boolean) => void;
   /** Current map rotation bearing in degrees */
   mapBearing: number;
+  /** Current device magnetic heading */
+  deviceHeading: number;
   /** Current camera view mode (flat or tilted) */
   viewMode: "2d" | "3d";
   setViewMode: (val: "2d" | "3d") => void;
@@ -73,6 +79,8 @@ export const MapControls: React.FC<MapControlsProps> = ({
   isRecording,
   isPaused,
   setIsPaused,
+  isLocked,
+  setIsLocked,
   isPlanning,
   setIsPlanning,
   isSnapToPath,
@@ -80,6 +88,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
   showStatsBox,
   setShowStatsBox,
   mapBearing,
+  deviceHeading,
   viewMode,
   setViewMode,
   mapStyle,
@@ -142,18 +151,81 @@ export const MapControls: React.FC<MapControlsProps> = ({
     );
   };
 
+  const handleUnlock = () => {
+    setIsLocked(false);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
   return (
     <>
-      {status && (
-        <View style={[styles.statusPill, { backgroundColor: status.color }]}>
-          {isRecording && !isPaused && (
-            <Animated.View 
-              style={[
-                styles.pulseDot, 
-                { opacity: pulseAnim }
-              ]} 
-            />
+
+      {isRecording && (
+        <View style={styles.topHeader}>
+          <View style={styles.headerTopRow}>
+            <View style={styles.headerLeft}>
+              <View style={[styles.statusPillSmall, { backgroundColor: status?.color || THEME.success }]}>
+                {!isPaused && (
+                  <Animated.View 
+                    style={[
+                      styles.pulseDot, 
+                      { opacity: pulseAnim }
+                    ]} 
+                  />
+                )}
+                <Text style={styles.pillTextSmall}>{isPaused ? "PAUSED" : "RECORDING"}</Text>
+              </View>
+              <View style={styles.weatherItem}>
+                <Ionicons name="sunny-outline" size={14} color={THEME.primary} />
+                <Text style={styles.weatherText}>18°C • Clear</Text>
+              </View>
+            </View>
+            <View style={styles.headerButtons}>
+              {!isLocked && (
+                <>
+                  <TouchableOpacity 
+                    style={[styles.headerBtn, { backgroundColor: isPaused ? THEME.success : THEME.secondary }]} 
+                    onPress={() => setIsPaused(!isPaused)}
+                  >
+                    <Ionicons name={isPaused ? "play" : "pause"} size={18} color={THEME.on_primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.headerBtn, { backgroundColor: THEME.error }]} onPress={handleFinishPress}>
+                    <Ionicons name="stop" size={18} color={THEME.on_primary} />
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </View>
+
+          {showStatsBox && (
+            <View style={styles.headerStatsRow}>
+              <View style={styles.mainStat}>
+                <Text style={styles.headerStatLabel}>DISTANCE</Text>
+                <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
+              </View>
+              <View style={styles.statSeparator} />
+              <View style={styles.mainStat}>
+                <Text style={styles.headerStatLabel}>DURATION</Text>
+                <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
+              </View>
+              {elevationData.length > 2 && (
+                <>
+                  <View style={styles.statSeparator} />
+                  <View style={styles.elevationStat}>
+                    <ElevationSparkline 
+                      elevationData={elevationData} 
+                      totalElevationGain={totalElevationGain} 
+                      hideHeader={true}
+                    />
+                  </View>
+                </>
+              )}
+            </View>
           )}
+        </View>
+      )}
+
+      {!isRecording && status && (
+        <View style={[styles.statusPill, { backgroundColor: status.color }]}>
           <Text style={styles.pillText}>{status.label}</Text>
         </View>
       )}
@@ -165,26 +237,26 @@ export const MapControls: React.FC<MapControlsProps> = ({
         </View>
       )}
 
-      {(isRecording || isPlanning) && showStatsBox && (
+      {isPlanning && showStatsBox && (
         <View style={styles.statsOverlay}>
           <View style={styles.statItem}>
             <Text style={styles.statLabel}>DISTANCE</Text>
             <Text style={styles.statValue}>
-              {(isPlanning ? planningStats.dist : (currentDistance / 1000)).toFixed(2)}km
+              {planningStats.dist.toFixed(2)}km
             </Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statItem}>
             <Text style={styles.statLabel}>TIME</Text>
             <Text style={styles.statValue}>
-              {isPlanning ? planningStats.time : formatTime(elapsedTime)}
+              {planningStats.time}
             </Text>
           </View>
         </View>
       )}
 
-      <View style={styles.topRightControls}>
-        <TouchableOpacity style={styles.smallButton} onPress={resetNorth}>
+      <View style={[styles.topRightControls, { top: isRecording ? 180 : 140 }]}>
+        <TouchableOpacity style={styles.smallButton} onPress={resetNorth} disabled={isLocked}>
           <View style={{ transform: [{ rotate: `${-mapBearing}deg` }], width: 24, height: 24, justifyContent: "center", alignItems: "center" }}>
             <View style={styles.northNeedle} />
             <View style={styles.southNeedle} />
@@ -194,30 +266,55 @@ export const MapControls: React.FC<MapControlsProps> = ({
         <TouchableOpacity 
           style={styles.smallButton} 
           onPress={() => setMapStyle(mapStyle === MapboxStyles.Outdoors ? MapboxStyles.SatelliteStreet : MapboxStyles.Outdoors)}
+          disabled={isLocked}
         >
           <Ionicons name="layers" size={18} color={THEME.primary} />
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.smallButton} onPress={centerOnUser}>
+        <TouchableOpacity style={styles.smallButton} onPress={centerOnUser} disabled={isLocked}>
           <Ionicons name="locate" size={18} color={THEME.primary} />
         </TouchableOpacity>
         
         <TouchableOpacity 
           style={styles.smallButton} 
           onPress={() => setViewMode(viewMode === "2d" ? "3d" : "2d")}
+          disabled={isLocked}
         >
           <Ionicons name={viewMode === "2d" ? "map-outline" : "cube-outline"} size={18} color={THEME.primary} />
+          <Text style={styles.viewModeText}>{viewMode.toUpperCase()}</Text>
         </TouchableOpacity>
         
         {isRecording && (
           <>
-            <TouchableOpacity style={styles.smallButton} onPress={() => setShowStatsBox(!showStatsBox)}>
+            <TouchableOpacity 
+              style={[styles.smallButton, isLocked && { backgroundColor: THEME.primary }]} 
+              onPress={() => {
+                if (!isLocked) {
+                  setIsLocked(true);
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                }
+              }}
+              onLongPress={() => {
+                if (isLocked) handleUnlock();
+              }}
+              delayLongPress={1500}
+            >
+              <Ionicons 
+                name={isLocked ? "lock-closed" : "lock-open-outline"} 
+                size={18} 
+                color={isLocked ? THEME.on_primary : THEME.primary} 
+              />
+              {isLocked && <Text style={[styles.viewModeText, { color: THEME.on_primary }]}>HOLD</Text>}
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.smallButton} onPress={() => setShowStatsBox(!showStatsBox)} disabled={isLocked}>
               <Ionicons name={showStatsBox ? "eye-off" : "eye"} size={18} color={THEME.primary} />
             </TouchableOpacity>
             <TouchableOpacity 
               style={[styles.smallButton, { backgroundColor: THEME.error }]} 
               onLongPress={sendSOS} 
               delayLongPress={2000}
+              disabled={isLocked}
             >
               <Ionicons name="warning" size={18} color={THEME.on_primary} />
             </TouchableOpacity>
@@ -286,26 +383,63 @@ export const MapControls: React.FC<MapControlsProps> = ({
             </View>
           </View>
         )}
-
-        {isRecording && (
-          <View style={styles.buttonRow}>
-            <TouchableOpacity 
-              style={[styles.button, { backgroundColor: isPaused ? THEME.success : THEME.secondary }]} 
-              onPress={() => setIsPaused(!isPaused)}
-            >
-              <Text style={styles.buttonText}>{isPaused ? "Resume" : "Pause"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.button, styles.stopBtn]} onPress={handleFinishPress}>
-              <Text style={styles.buttonText}>Finish</Text>
-            </TouchableOpacity>
-          </View>
-        )}
       </View>
     </>
   );
 };
 
 const styles = StyleSheet.create({
+  lockOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(23, 52, 14, 0.92)", // Organic Forest Dark
+    zIndex: 9999,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  lockContent: {
+    alignItems: "center",
+    padding: 40,
+  },
+  lockTitle: {
+    fontFamily: THEME.fonts.display,
+    fontSize: 32,
+    color: "white",
+    letterSpacing: 1,
+    marginBottom: 8,
+  },
+  lockSubtitle: {
+    fontFamily: THEME.fonts.body,
+    fontSize: 14,
+    color: THEME.outline_variant,
+    textAlign: "center",
+    marginBottom: 60,
+  },
+  unlockBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: THEME.surface,
+    paddingHorizontal: 24,
+    paddingVertical: 16,
+    borderRadius: THEME.radius.full,
+    elevation: 10,
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+  },
+  unlockText: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 14,
+    fontWeight: "900",
+    color: THEME.primary,
+  },
+  unlockPulse: {
+    shadowColor: THEME.primary,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.5,
+    shadowRadius: 10,
+    elevation: 5,
+  },
   statusPill: { 
     position: "absolute", 
     top: 140, 
@@ -316,15 +450,123 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    backgroundColor: "rgba(23, 52, 14, 0.9)", // Solid brand color fallback
     shadowColor: THEME.on_surface,
     shadowOpacity: 0.15,
     shadowRadius: 8,
     elevation: 4
   },
+  topHeader: {
+    position: "absolute",
+    top: 50,
+    left: 20,
+    right: 20,
+    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    borderRadius: THEME.radius.lg,
+    padding: 16,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 15,
+    elevation: 10,
+    borderWidth: 1,
+    borderColor: THEME.outline_variant,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  headerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  statusPillSmall: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: THEME.radius.full,
+  },
+  pillTextSmall: {
+    color: THEME.on_primary,
+    fontSize: 10,
+    fontFamily: THEME.fonts.title,
+    fontWeight: "900",
+    letterSpacing: 0.5,
+  },
+  weatherItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  weatherText: {
+    fontSize: 11,
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.title,
+    fontWeight: "600",
+  },
+  headerButtons: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  headerBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    justifyContent: "center",
+    alignItems: "center",
+    elevation: 2,
+  },
+  headerStatsRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: THEME.outline_variant,
+    paddingTop: 16,
+  },
+  mainStat: {
+    flex: 1,
+    alignItems: "flex-start",
+  },
+  headerStatLabel: {
+    fontSize: 8,
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.title,
+    fontWeight: "bold",
+    marginBottom: 2,
+  },
+  headerStatValue: {
+    fontSize: 20,
+    color: THEME.primary,
+    fontFamily: THEME.fonts.display,
+  },
+  statUnit: {
+    fontSize: 12,
+    color: THEME.text_dim,
+  },
+  statSeparator: {
+    width: 1,
+    height: 24,
+    backgroundColor: THEME.outline_variant,
+    marginHorizontal: 12,
+  },
+  elevationStat: {
+    flex: 1.5,
+  },
+  viewModeText: {
+    fontSize: 8,
+    fontWeight: "bold",
+    color: THEME.primary,
+    marginTop: 2,
+  },
   pulseDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: THEME.on_primary,
   },
   pillText: { 

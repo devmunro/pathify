@@ -20,18 +20,18 @@ export const MapViewLayer: React.FC<MapViewLayerProps> = ({ viewMode }) => {
   return (
     <>
       <RasterDemSource id="mapbox-dem" url="mapbox://mapbox.mapbox-terrain-dem-v1" tileSize={512} />
-      {viewMode === "3d" && <Terrain sourceID="mapbox-dem" style={{ exaggeration: 3.0 }} />}
+      {viewMode === "3d" && <Terrain sourceID="mapbox-dem" style={{ exaggeration: 2 }} />}
       <Atmosphere 
         style={{ 
           color: THEME.primary_container, // Forest mist base
-          range: [2, 12], 
+          range: [1.0, 15.0], 
           horizonBlend: 0.5, 
           highColor: THEME.primary, 
           spaceColor: THEME.on_surface 
         }} 
       />
-      <SkyLayer id="sky-layer" style={{ skyType: "atmosphere", skyAtmosphereSunIntensity: 15 }} />
-      <HillshadeLayer id="pathify-hillshade" sourceID="mapbox-dem" style={{ hillshadeExaggeration: 0.8 }} />
+      <SkyLayer id="sky-layer" style={{ skyType: "atmosphere", skyAtmosphereSunIntensity: 15}} />
+      <HillshadeLayer id="pathify-hillshade" sourceID="mapbox-dem" style={{ hillshadeExaggeration: 1.2}} />
       
       {viewMode === "3d" && (
         <FillExtrusionLayer

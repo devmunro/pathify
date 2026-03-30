@@ -7,6 +7,8 @@ interface ElevationSparklineProps {
   elevationData: number[];
   /** Cumulative elevation gain in meters */
   totalElevationGain: number;
+  /** Whether to hide the textual header */
+  hideHeader?: boolean;
 }
 
 /**
@@ -14,16 +16,19 @@ interface ElevationSparklineProps {
  */
 export const ElevationSparkline: React.FC<ElevationSparklineProps> = ({ 
   elevationData, 
-  totalElevationGain
+  totalElevationGain,
+  hideHeader = false
 }) => {
   if (elevationData.length === 0) return null;
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.eleLabel}>Elevation Gain</Text>
-        <Text style={styles.eleValue}>{totalElevationGain.toFixed(0)}m</Text>
-      </View>
+      {!hideHeader && (
+        <View style={styles.header}>
+          <Text style={styles.eleLabel}>Elevation Gain</Text>
+          <Text style={styles.eleValue}>{totalElevationGain.toFixed(0)}m</Text>
+        </View>
+      )}
       <ScrollView 
         horizontal 
         showsHorizontalScrollIndicator={false} 
