@@ -62,6 +62,9 @@ async def create_hike(hike: HikeCreate, current_user=Depends(get_current_user)):
         dict: Contains the newly created hike's ID.
     """
     now_utc = datetime.now(timezone.utc)
+    
+    if not hike.path:
+        raise HTTPException(status_code=400, detail="Hike path cannot be empty")
 
     # Validate GPS points
     for p in hike.path:
@@ -288,6 +291,9 @@ async def create_user_planned_hike(hike_in: EditorHikeCreate, current_user=Depen
         hike_dict["user_id"] = ObjectId(current_user["user_id"])
         hike_dict["created_at"] = datetime.now(timezone.utc)
         
+        if not hike_dict.get("path") or len(hike_dict["path"]) == 0:
+             raise HTTPException(status_code=400, detail="Planned hike path cannot be empty")
+
         # Ensure start_location is properly formatted if missing
         if not hike_dict.get("start_location") and hike_dict.get("path"):
             hike_dict["start_location"] = {
@@ -324,4 +330,24 @@ async def get_user_planned_hikes(current_user=Depends(get_current_user)):
 
     except Exception as e:
         print(f"❌ ERROR in GET /user-planned: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/user-planned/{hike_id}")
+async def delete_user_planned_hike(hike_id: str, current_user=Depends(get_current_user)):
+    """
+    Deletes a user-planned hike from the user_routes collection.
+    """
+    try:
+        user_id = ObjectId(current_user["user_id"])
+        result = await db.user_routes.delete_one({
+            "_id": ObjectId(hike_id),
+            "user_id": user_id
+        })
+        
+        if result.deleted_count == 0:
+            raise HTTPException(status_code=404, detail="Planned hike not found or unauthorized")
+            
+        return {"status": "success", "message": "Planned hike deleted"}
+    except Exception as e:
+        print(f"❌ ERROR in DELETE /user-planned/{hike_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
