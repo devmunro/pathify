@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useRouter } from "expo-router";
-import { View, ActivityIndicator } from "react-native";
+import { View, ActivityIndicator, StyleSheet } from "react-native";
+import { THEME } from "@/constants/Theme";
 
 export default function Index() {
   const router = useRouter();
@@ -15,8 +16,17 @@ export default function Index() {
   }, []);
 
   return (
-    <View className="flex-1 items-center justify-center bg-white">
-      <ActivityIndicator size="large" color="#007AFF" />
+    <View style={styles.container}>
+      <ActivityIndicator size="large" color={THEME.primary} />
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: THEME.surface,
+  },
+});

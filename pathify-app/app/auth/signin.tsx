@@ -1,9 +1,24 @@
 import { useState } from "react";
-import { View, Text, Pressable, TextInput, Alert, Image, ActivityIndicator } from "react-native";
+import { 
+  View, 
+  Text, 
+  Pressable, 
+  TextInput, 
+  Alert, 
+  ActivityIndicator, 
+  StyleSheet,
+  KeyboardAvoidingView,
+  Platform
+} from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "../../utils/api";
+import { THEME } from "@/constants/Theme";
 
+/**
+ * Main authentication screen for Pathify.
+ * Currently supports a development-only one-tap login for rapid testing.
+ */
 export default function LoginScreen() {
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -42,39 +57,48 @@ export default function LoginScreen() {
   };
 
   return (
-    <View className="flex-1 justify-center items-center bg-white px-6">
-      <View className="mb-10 items-center">
-        <Text className="text-3xl font-bold text-green-700">Pathify</Text>
-        <Text className="text-gray-500 mt-2">Explore the outdoors</Text>
+    <KeyboardAvoidingView 
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      style={styles.container}
+    >
+      <View style={styles.header}>
+        <Text style={styles.logo}>pathify</Text>
+        <Text style={styles.tagline}>Explore the outdoors</Text>
       </View>
 
-      <View className="w-full space-y-4">
+      <View style={styles.form}>
         <TextInput
           placeholder="Email (dummy)"
           value={email}
           onChangeText={setEmail}
-          className="w-full border border-gray-300 rounded-lg px-4 py-3 bg-gray-50"
+          style={styles.input}
           autoCapitalize="none"
           keyboardType="email-address"
+          placeholderTextColor={THEME.text_dim}
         />
         <TextInput
           placeholder="Password (dummy)"
           value={password}
           onChangeText={setPassword}
-          className="w-full border border-gray-300 rounded-lg px-4 py-3 bg-gray-50"
+          style={styles.input}
           secureTextEntry
+          placeholderTextColor={THEME.text_dim}
         />
       </View>
 
       <Pressable
         onPress={handleLogin}
         disabled={loading}
-        className="bg-green-600 rounded-lg px-4 py-3 mt-6 shadow-md w-full active:bg-green-700 disabled:bg-green-300"
+        style={({ pressed }) => [
+          styles.button,
+          { backgroundColor: pressed ? THEME.primary_container : THEME.primary },
+          loading && { opacity: 0.7 }
+        ]}
       >
         {loading ? (
-          <ActivityIndicator color="white" />
+          <ActivityIndicator color={THEME.on_primary} />
         ) : (
-          <Text className="text-white font-bold text-center text-lg">
+          <Text style={styles.buttonText}>
             Login with Email
           </Text>
         )}
@@ -83,20 +107,104 @@ export default function LoginScreen() {
       <Pressable
         onPress={handleEasyLogin}
         disabled={loading}
-        style={{ backgroundColor: "#3498db" }}
-        className="rounded-lg px-4 py-3 mt-4 shadow-md w-full active:opacity-80"
+        style={({ pressed }) => [
+          styles.easyLoginButton,
+          { opacity: pressed ? 0.8 : 1 }
+        ]}
       >
-        <View className="flex-row items-center justify-center gap-2">
+        <View style={styles.row}>
           <Ionicons name="flash" size={18} color="white" />
-          <Text className="text-white font-bold text-center text-lg">
+          <Text style={styles.easyLoginText}>
             One-Tap Dev Login
           </Text>
         </View>
       </Pressable>
 
-      <View className="mt-8">
-        <Text className="text-gray-400 italic">Google Login disabled for now</Text>
+      <View style={styles.footer}>
+        <Text style={styles.disabledText}>Google Login disabled for now</Text>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: THEME.surface,
+    paddingHorizontal: 24,
+  },
+  header: {
+    marginBottom: 48,
+    alignItems: "center",
+  },
+  logo: {
+    fontFamily: THEME.fonts.display,
+    fontSize: 48,
+    color: THEME.primary,
+    letterSpacing: -2,
+    textTransform: "lowercase",
+  },
+  tagline: {
+    fontFamily: THEME.fonts.body,
+    fontSize: 16,
+    color: THEME.text_dim,
+    marginTop: 8,
+  },
+  form: {
+    width: "100%",
+    gap: 16,
+  },
+  input: {
+    width: "100%",
+    backgroundColor: THEME.surface_container_highest,
+    borderRadius: THEME.radius.md,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontFamily: THEME.fonts.body,
+    fontSize: 16,
+    color: THEME.on_surface,
+  },
+  button: {
+    borderRadius: THEME.radius.md,
+    paddingVertical: 14,
+    marginTop: 24,
+    width: "100%",
+    alignItems: "center",
+  },
+  buttonText: {
+    color: THEME.on_primary,
+    fontFamily: THEME.fonts.title,
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  easyLoginButton: { 
+    backgroundColor: THEME.secondary, 
+    borderRadius: THEME.radius.md,
+    paddingVertical: 14,
+    marginTop: 16,
+    width: "100%",
+    alignItems: "center",
+  },
+  easyLoginText: {
+    color: "white",
+    fontFamily: THEME.fonts.title,
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  footer: {
+    marginTop: 32,
+  },
+  disabledText: {
+    fontFamily: THEME.fonts.body,
+    fontSize: 14,
+    color: THEME.text_dim,
+    fontStyle: "italic",
+  },
+});

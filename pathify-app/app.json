@@ -48,6 +48,14 @@
         {
           "RNMapboxMapsImpl": "mapbox"
         }
+      ],
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow Pathify to use your location even when the app is in the background.",
+          "isAndroidBackgroundLocationEnabled": true
+        }
       ]
     ],
     "experiments": {

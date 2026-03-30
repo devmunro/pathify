@@ -1,8 +1,23 @@
+import React from "react";
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, Alert } from "react-native";
+import { useHike } from "../../context/HikeContext";
 
 export default function TabsLayout() {
+  const { isRecording } = useHike();
+
+  const handleTabPress = (e: any) => {
+    if (isRecording) {
+      e.preventDefault();
+      Alert.alert(
+        "Recording in Progress",
+        "Please stop or pause your recording before navigating away to other tabs.",
+        [{ text: "Back to Map", style: "cancel" }]
+      );
+    }
+  };
+
   return (
     <Tabs screenOptions={{ 
       headerShown: false,
@@ -25,6 +40,7 @@ export default function TabsLayout() {
           ),
           tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
         }}
+        listeners={{ tabPress: handleTabPress }}
       />
       <Tabs.Screen
         name="saved"
@@ -35,6 +51,7 @@ export default function TabsLayout() {
           ),
           tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
         }}
+        listeners={{ tabPress: handleTabPress }}
       />
       <Tabs.Screen
         name="map"
@@ -57,16 +74,18 @@ export default function TabsLayout() {
           ),
           tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
         }}
+        listeners={{ tabPress: handleTabPress }}
       />
       <Tabs.Screen
-        name="profile"
+        name="settings"
         options={{
-          title: "PROFILE",
+          title: "SETTINGS",
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "person" : "person-outline"} size={24} color={color} />
+            <Ionicons name={focused ? "settings" : "settings-outline"} size={24} color={color} />
           ),
           tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
         }}
+        listeners={{ tabPress: handleTabPress }}
       />
     </Tabs>
   );

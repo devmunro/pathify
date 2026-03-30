@@ -4,25 +4,26 @@ import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../utils/api';
 import * as Haptics from 'expo-haptics';
+import { 
+  kmToMiles, 
+  metersToFeet, 
+  formatDuration, 
+  formatDate,
+  getDifficultyInfo 
+} from '../../utils/geo';
+import { THEME } from '@/constants/Theme';
+import { offlineManager, getBoundsFromPath } from '../../utils/offlineMaps';
+import { useToast } from '../../components/ToastProvider';
 
 const { width, height } = Dimensions.get("window");
-
-const THEME = {
-  primary: "#17340e",
-  secondary: "#4a5d23",
-  accent: "#8b4513",
-  surface: "#fbf9f1",
-  on_surface: "#2d3436",
-  text_dim: "#636e72",
-  white: "#ffffff",
-  border: "#f1f1f1"
-};
 
 export default function HikeDetails() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
   const [hike, setHike] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const { showToast } = useToast();
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     const fetchHike = async () => {
@@ -39,6 +40,34 @@ export default function HikeDetails() {
     fetchHike();
   }, [id]);
 
+  const handleDownload = async () => {
+    if (!hike || !hike.path) {
+      showToast("Download failed: No path data", "error");
+      return;
+    }
+    
+    setDownloading(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    
+    try {
+      const bounds = getBoundsFromPath(hike.path);
+      if (!bounds) throw new Error("Could not determine bounds");
+      
+      await offlineManager.downloadRegion(
+        `hike_${hike.id}`,
+        bounds.sw,
+        bounds.ne
+      );
+      
+      showToast("Hike downloaded for offline use!", "success");
+    } catch (e) {
+      console.error(e);
+      showToast("Download failed", "error");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   if (loading) {
     return (
       <View style={[styles.container, styles.centered]}>
@@ -50,19 +79,18 @@ export default function HikeDetails() {
   if (!hike) {
     return (
       <View style={[styles.container, styles.centered]}>
-        <Text>Hike not found</Text>
+        <Text style={styles.errorText}>Hike not found</Text>
         <TouchableOpacity onPress={() => router.back()}>
-          <Text style={{ color: THEME.primary, marginTop: 10 }}>Go Back</Text>
+          <Text style={{ color: THEME.primary, marginTop: 10, fontFamily: THEME.fonts.title }}>Go Back</Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  const miles = hike.distance_km * 0.621371;
-  const feet = hike.elevation_gain_m * 3.28084;
-  const pace = hike.duration_minutes / miles;
-  const h = Math.floor(hike.duration_minutes / 60);
-  const m = Math.round(hike.duration_minutes % 60);
+  const miles = kmToMiles(hike.distance_km);
+  const feet = metersToFeet(hike.elevation_gain_m);
+  const pace = hike.duration_minutes / (miles || 1);
+  const diff = getDifficultyInfo(hike.difficulty);
 
   const StatCard = ({ icon, label, value, subValue }: any) => (
     <View style={styles.statCard}>
@@ -87,10 +115,10 @@ export default function HikeDetails() {
             onPress={() => router.back()}
             style={styles.backButton}
           >
-            <Ionicons name="close" size={24} color="white" />
+            <Ionicons name="close" size={24} color={THEME.surface_container_lowest} />
           </TouchableOpacity>
         ),
-        headerTitleStyle: { color: 'white' }
+        headerTitleStyle: { color: THEME.surface_container_lowest, fontFamily: THEME.fonts.title }
       }} />
 
       <ScrollView showsVerticalScrollIndicator={false}>
@@ -101,25 +129,52 @@ export default function HikeDetails() {
         
         <View style={styles.content}>
           <View style={styles.titleRow}>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.title}>{hike.title}</Text>
-              <Text style={styles.date}>{new Date(hike.start_time).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</Text>
+              <Text style={styles.date}>{formatDate(hike.start_time, false)}</Text>
             </View>
-            <View style={styles.typeBadge}>
-               <Text style={styles.typeText}>RECORDED</Text>
+            <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
+               <Text style={[styles.diffText, { color: diff.text }]}>{diff.label}</Text>
             </View>
           </View>
 
+          <View style={styles.actionRow}>
+            <TouchableOpacity 
+              style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}
+              onPress={handleDownload}
+              disabled={downloading}
+            >
+              {downloading ? (
+                <ActivityIndicator size="small" color={THEME.primary} />
+              ) : (
+                <>
+                  <Ionicons name="cloud-download-outline" size={18} color={THEME.primary} />
+                  <Text style={styles.miniActionText}>Offline</Text>
+                </>
+              )}
+            </TouchableOpacity>
+            
+            <TouchableOpacity style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}>
+              <Ionicons name="share-outline" size={18} color={THEME.primary} />
+              <Text style={styles.miniActionText}>Share</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}>
+               <Ionicons name="heart-outline" size={18} color={THEME.primary} />
+               <Text style={styles.miniActionText}>Fav</Text>
+            </TouchableOpacity>
+          </View>
+
           <View style={styles.mainStats}>
-             <View style={styles.mainStat}>
+              <View style={styles.mainStat}>
                 <Text style={styles.mainStatVal}>{miles.toFixed(2)}</Text>
                 <Text style={styles.mainStatLab}>MILES</Text>
-             </View>
-             <View style={styles.divider} />
-             <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{h}:{m.toString().padStart(2, '0')}</Text>
+              </View>
+              <View style={styles.divider} />
+              <View style={styles.mainStat}>
+                <Text style={styles.mainStatVal}>{formatDuration(hike.duration_minutes)}</Text>
                 <Text style={styles.mainStatLab}>DURATION</Text>
-             </View>
+              </View>
              <View style={styles.divider} />
              <View style={styles.mainStat}>
                 <Text style={styles.mainStatVal}>{Math.round(feet).toLocaleString()}</Text>
@@ -198,9 +253,10 @@ export default function HikeDetails() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: THEME.surface },
   centered: { justifyContent: "center", alignItems: "center" },
+  errorText: { fontFamily: THEME.fonts.body, fontSize: 16, color: THEME.text_dim },
   backButton: { 
     marginLeft: 16, 
-    backgroundColor: 'rgba(0,0,0,0.5)', 
+    backgroundColor: THEME.scrim, 
     padding: 8, 
     borderRadius: 24,
     marginTop: 40
@@ -214,54 +270,146 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 40,
     minHeight: height - 300
   },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24 },
-  title: { fontSize: 28, fontWeight: "900", color: THEME.primary, letterSpacing: -0.5 },
-  date: { fontSize: 14, color: THEME.text_dim, marginTop: 4, fontWeight: '600' },
-  typeBadge: { backgroundColor: THEME.primary, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-  typeText: { color: 'white', fontSize: 10, fontWeight: '800' },
+  titleRow: { 
+    flexDirection: 'row', 
+    justifyContent: 'space-between', 
+    alignItems: 'flex-start', 
+    marginBottom: 24 
+  },
+  title: { 
+    fontFamily: THEME.fonts.display,
+    fontSize: 28, 
+    color: THEME.primary, 
+    letterSpacing: -0.5 
+  },
+  date: { 
+    fontFamily: THEME.fonts.body,
+    fontSize: 14, 
+    color: THEME.text_dim, 
+    marginTop: 4, 
+    fontWeight: '600' 
+  },
+  diffBadge: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: THEME.radius.md },
+  diffText: { fontFamily: THEME.fonts.title, fontSize: 10, fontWeight: '800' },
+
+  actionRow: { 
+    flexDirection: 'row', 
+    gap: 12, 
+    marginBottom: 32,
+    marginTop: -8
+  },
+  miniAction: { 
+    flexDirection: 'row', 
+    alignItems: 'center', 
+    paddingHorizontal: 16, 
+    paddingVertical: 10, 
+    borderRadius: 20, 
+    gap: 6,
+    borderWidth: 1,
+    borderColor: THEME.surface_container
+  },
+  miniActionText: { 
+    fontFamily: THEME.fonts.title, 
+    fontSize: 11, 
+    fontWeight: '700', 
+    color: THEME.primary 
+  },
 
   mainStats: { 
     flexDirection: "row", 
     justifyContent: "space-between", 
-    backgroundColor: "white", 
+    backgroundColor: THEME.surface_container_lowest, 
     padding: 24, 
     borderRadius: 32,
     marginBottom: 32,
-    shadowColor: "#000",
+    shadowColor: THEME.on_surface,
     shadowOpacity: 0.08,
     shadowRadius: 15,
     elevation: 3
   },
   mainStat: { alignItems: "center", flex: 1 },
-  mainStatVal: { fontSize: 24, fontWeight: "900", color: THEME.primary },
-  mainStatLab: { fontSize: 9, fontWeight: "700", color: THEME.text_dim, marginTop: 4, letterSpacing: 1 },
-  divider: { width: 1, height: '100%', backgroundColor: THEME.border },
+  mainStatVal: { 
+    fontFamily: THEME.fonts.display,
+    fontSize: 24, 
+    color: THEME.primary 
+  },
+  mainStatLab: { 
+    fontFamily: THEME.fonts.title,
+    fontSize: 9, 
+    fontWeight: "700", 
+    color: THEME.text_dim, 
+    marginTop: 4, 
+    letterSpacing: 1 
+  },
+  divider: { width: 1, height: '100%', backgroundColor: THEME.surface_container },
 
-  sectionHeader: { fontSize: 11, fontWeight: "800", color: THEME.secondary, letterSpacing: 1.5, marginBottom: 16 },
+  sectionHeader: { 
+    fontFamily: THEME.fonts.title,
+    fontSize: 11, 
+    fontWeight: "800", 
+    color: THEME.secondary, 
+    letterSpacing: 1.5, 
+    marginBottom: 16 
+  },
   statsGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 12, marginBottom: 32 },
   statCard: { 
     width: (width - 60) / 2, 
-    backgroundColor: 'white', 
+    backgroundColor: THEME.surface_container_lowest, 
     padding: 16, 
     borderRadius: 24, 
     flexDirection: 'row', 
     alignItems: 'center', 
     gap: 12,
     borderWidth: 1,
-    borderColor: THEME.border
+    borderColor: THEME.surface_container
   },
   iconCircle: { width: 36, height: 36, borderRadius: 18, backgroundColor: THEME.surface, justifyContent: 'center', alignItems: 'center' },
-  statCardLabel: { fontSize: 8, fontWeight: '700', color: THEME.text_dim, letterSpacing: 0.5 },
-  statCardValue: { fontSize: 16, fontWeight: '800', color: THEME.on_surface, marginTop: 2 },
-  statCardSub: { fontSize: 9, color: THEME.text_dim, marginTop: 1 },
+  statCardLabel: { 
+    fontFamily: THEME.fonts.title,
+    fontSize: 8, 
+    fontWeight: '700', 
+    color: THEME.text_dim, 
+    letterSpacing: 0.5 
+  },
+  statCardValue: { 
+    fontFamily: THEME.fonts.title,
+    fontSize: 16, 
+    fontWeight: '800', 
+    color: THEME.on_surface, 
+    marginTop: 2 
+  },
+  statCardSub: { 
+    fontFamily: THEME.fonts.body,
+    fontSize: 9, 
+    color: THEME.text_dim, 
+    marginTop: 1 
+  },
 
   section: { marginBottom: 32 },
   tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  tag: { backgroundColor: 'white', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: THEME.border },
-  tagText: { fontSize: 10, fontWeight: '800', color: THEME.primary },
+  tag: { 
+    backgroundColor: THEME.surface_container_lowest, 
+    paddingHorizontal: 16, 
+    paddingVertical: 10, 
+    borderRadius: 12, 
+    borderWidth: 1, 
+    borderColor: THEME.surface_container 
+  },
+  tagText: { 
+    fontFamily: THEME.fonts.title,
+    fontSize: 10, 
+    fontWeight: '800', 
+    color: THEME.primary 
+  },
 
   aboutSection: { marginBottom: 40 },
-  description: { fontSize: 15, color: THEME.text_dim, lineHeight: 24, fontWeight: '500' },
+  description: { 
+    fontFamily: THEME.fonts.body,
+    fontSize: 15, 
+    color: THEME.text_dim, 
+    lineHeight: 24, 
+    fontWeight: '500' 
+  },
 
   actionButton: { 
     backgroundColor: THEME.primary, 
@@ -274,5 +422,10 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 5
   },
-  actionButtonText: { color: "white", fontSize: 16, fontWeight: "900" }
+  actionButtonText: { 
+    fontFamily: THEME.fonts.title,
+    color: THEME.surface_container_lowest, 
+    fontSize: 16, 
+    fontWeight: "900" 
+  }
 });
