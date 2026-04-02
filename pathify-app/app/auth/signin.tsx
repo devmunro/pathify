@@ -7,11 +7,9 @@ import {
   View, 
   Text, 
   Pressable, 
-  TextInput, 
   Alert, 
   ActivityIndicator, 
   StyleSheet,
-  KeyboardAvoidingView,
   Platform
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -30,9 +28,8 @@ const ANDROID_REDIRECT_URI = `${ANDROID_PACKAGE_NAME}:/oauthredirect`;
  */
 export default function LoginScreen() {
   const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadingLabel, setLoadingLabel] = useState("Preparing your trailhead...");
   const devLoginEnabled = process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
   const isExpoGo = Constants.executionEnvironment === "storeClient";
   const redirectUri =
@@ -51,8 +48,10 @@ export default function LoginScreen() {
   useEffect(() => {
     const finishGoogleLogin = async (idToken: string) => {
       try {
+        setLoadingLabel("Finishing your Google sign-in...");
         setLoading(true);
         await api.auth.loginWithGoogle(idToken);
+        setLoadingLabel("Opening your routes...");
         router.replace("/(tabs)/home");
       } catch (e: any) {
         Alert.alert("Google Login Error", e.message || "Failed to authenticate.");
@@ -106,91 +105,63 @@ export default function LoginScreen() {
       return;
     }
 
+    setLoadingLabel("Connecting to Google...");
     await promptAsync();
   };
 
-  const handleLogin = async () => {
-    if (!email) {
-      Alert.alert("Error", "Please enter an email to proceed.");
-      return;
-    }
-    
+  const handleDevLogin = async () => {
     try {
-      setLoading(true);
-      await api.auth.loginDev(email);
-      router.replace("/(tabs)/home");
-    } catch (e: any) {
-      const url = process.env.EXPO_PUBLIC_API_URL || "http://10.0.2.2:8000";
-      Alert.alert("Login Error", `${e.message}\n\nApp is hitting: ${url}\n\nTip: Use 127.0.0.1 for iOS simulator, or your local IP for physical devices.`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleEasyLogin = async () => {
-    try {
+      setLoadingLabel("Launching dev session...");
       setLoading(true);
       await api.auth.loginDev("tester@pathify.com");
+      setLoadingLabel("Opening your routes...");
       router.replace("/(tabs)/home");
     } catch (e: any) {
       const url = process.env.EXPO_PUBLIC_API_URL || "http://10.0.2.2:8000";
-      Alert.alert("Easy Login Error", `${e.message}\n\nApp is hitting: ${url}\n\nTip: Use 127.0.0.1 for iOS simulator, or your local IP for physical devices.`);
+      Alert.alert("Dev Login Error", `${e.message}\n\nApp is hitting: ${url}`);
     } finally {
       setLoading(false);
     }
   };
 
+  if (loading) {
+    return (
+      <View style={styles.loadingScreen}>
+        <View style={styles.loadingOrbPrimary} />
+        <View style={styles.loadingOrbSecondary} />
+        <View style={styles.loadingCard}>
+          <View style={styles.loadingBadge}>
+            <Ionicons name="trail-sign-outline" size={18} color={THEME.primary_fixed} />
+            <Text style={styles.loadingBadgeText}>Pathify Access</Text>
+          </View>
+          <Text style={styles.loadingTitle}>Heading back to the trail</Text>
+          <Text style={styles.loadingCopy}>{loadingLabel}</Text>
+          <View style={styles.loadingMeterTrack}>
+            <View style={styles.loadingMeterFill} />
+          </View>
+          <View style={styles.loadingFooter}>
+            <ActivityIndicator size="small" color={THEME.primary_fixed} />
+            <Text style={styles.loadingHint}>Securing your profile and syncing your next adventure.</Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={styles.container}
-    >
+    <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.logo}>pathify</Text>
         <Text style={styles.tagline}>Explore the outdoors</Text>
       </View>
 
-      {devLoginEnabled ? (
-        <>
-          <View style={styles.form}>
-            <TextInput
-              placeholder="Email (dummy)"
-              value={email}
-              onChangeText={setEmail}
-              style={styles.input}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              placeholderTextColor={THEME.text_dim}
-            />
-            <TextInput
-              placeholder="Password (dummy)"
-              value={password}
-              onChangeText={setPassword}
-              style={styles.input}
-              secureTextEntry
-              placeholderTextColor={THEME.text_dim}
-            />
-          </View>
-
-          <Pressable
-            onPress={handleLogin}
-            disabled={loading}
-            style={({ pressed }) => [
-              styles.button,
-              { backgroundColor: pressed ? THEME.primary_container : THEME.primary },
-              loading && { opacity: 0.7 }
-            ]}
-          >
-            {loading ? (
-              <ActivityIndicator color={THEME.on_primary} />
-            ) : (
-              <Text style={styles.buttonText}>
-                Login with Email
-              </Text>
-            )}
-          </Pressable>
-        </>
-      ) : null}
+      <View style={styles.heroCard}>
+        <Text style={styles.heroEyebrow}>Welcome back</Text>
+        <Text style={styles.heroTitle}>Pick up where the trail left off.</Text>
+        <Text style={styles.heroCopy}>
+          Sign in with Google to sync saved hikes, activity, and your next route across devices.
+        </Text>
+      </View>
 
       <Pressable
         onPress={() => {
@@ -203,7 +174,7 @@ export default function LoginScreen() {
         ]}
       >
         <View style={styles.row}>
-          <Ionicons name="logo-google" size={20} color={THEME.primary} />
+          <Ionicons name="logo-google" size={20} color={THEME.on_primary} />
           <Text style={styles.googleButtonText}>
             Continue with Google
           </Text>
@@ -212,22 +183,25 @@ export default function LoginScreen() {
 
       {devLoginEnabled ? (
         <Pressable
-          onPress={handleEasyLogin}
-          disabled={loading}
+          onPress={() => {
+            void handleDevLogin();
+          }}
           style={({ pressed }) => [
-            styles.easyLoginButton,
-            { opacity: pressed ? 0.8 : 1 }
+            styles.devButton,
+            { opacity: pressed ? 0.8 : 1 },
           ]}
         >
           <View style={styles.row}>
-            <Ionicons name="flash" size={18} color="white" />
-            <Text style={styles.easyLoginText}>
-              One-Tap Dev Login
-            </Text>
+            <Ionicons name="flash-outline" size={18} color={THEME.secondary} />
+            <Text style={styles.devButtonText}>Continue with Dev Access</Text>
           </View>
         </Pressable>
       ) : null}
-    </KeyboardAvoidingView>
+
+      <Text style={styles.footnote}>
+        By continuing, you use your Google account for secure access to Pathify.
+      </Text>
+    </View>
   );
 }
 
@@ -239,9 +213,109 @@ const styles = StyleSheet.create({
     backgroundColor: THEME.surface,
     paddingHorizontal: 24,
   },
-  header: {
-    marginBottom: 48,
+  loadingScreen: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: THEME.surface,
     alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+    zIndex: 20,
+  },
+  loadingOrbPrimary: {
+    position: "absolute",
+    top: "18%",
+    right: -32,
+    width: 180,
+    height: 180,
+    borderRadius: 90,
+    backgroundColor: THEME.primary_fixed,
+    opacity: 0.45,
+  },
+  loadingOrbSecondary: {
+    position: "absolute",
+    bottom: "14%",
+    left: -48,
+    width: 210,
+    height: 210,
+    borderRadius: 105,
+    backgroundColor: THEME.secondary_fixed,
+    opacity: 0.65,
+  },
+  loadingCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: THEME.primary,
+    borderRadius: 18,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 12 },
+    elevation: 8,
+  },
+  loadingBadge: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: THEME.primary_container,
+    borderRadius: THEME.radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 20,
+  },
+  loadingBadgeText: {
+    color: THEME.primary_fixed,
+    fontFamily: THEME.fonts.title,
+    fontSize: 13,
+  },
+  loadingTitle: {
+    color: THEME.on_primary,
+    fontFamily: THEME.fonts.display,
+    fontSize: 30,
+    lineHeight: 34,
+    letterSpacing: -1,
+  },
+  loadingCopy: {
+    color: "rgba(251, 249, 241, 0.82)",
+    fontFamily: THEME.fonts.body,
+    fontSize: 15,
+    lineHeight: 22,
+    marginTop: 12,
+  },
+  loadingMeterTrack: {
+    width: "100%",
+    height: 10,
+    borderRadius: THEME.radius.md,
+    backgroundColor: "rgba(251, 249, 241, 0.14)",
+    marginTop: 24,
+    overflow: "hidden",
+  },
+  loadingMeterFill: {
+    width: "72%",
+    height: "100%",
+    borderRadius: THEME.radius.md,
+    backgroundColor: THEME.primary_fixed,
+  },
+  loadingFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 18,
+  },
+  loadingHint: {
+    flex: 1,
+    color: "rgba(251, 249, 241, 0.72)",
+    fontFamily: THEME.fonts.body,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  header: {
+    marginBottom: 40,
+    alignItems: "center",
+    alignSelf: "stretch",
+    paddingLeft: 32,
   },
   logo: {
     fontFamily: THEME.fonts.display,
@@ -256,62 +330,75 @@ const styles = StyleSheet.create({
     color: THEME.text_dim,
     marginTop: 8,
   },
-  form: {
+  heroCard: {
     width: "100%",
-    gap: 16,
+    backgroundColor: THEME.surface_container_low,
+    borderRadius: 18,
+    paddingHorizontal: 24,
+    paddingVertical: 26,
+    marginBottom: 28,
+    shadowColor: "#000",
+    shadowOpacity: 0.05,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 2,
   },
-  input: {
-    width: "100%",
-    backgroundColor: THEME.surface_container_highest,
-    borderRadius: THEME.radius.md,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontFamily: THEME.fonts.body,
-    fontSize: 16,
+  heroEyebrow: {
+    color: THEME.secondary,
+    fontFamily: THEME.fonts.title,
+    fontSize: 13,
+    textTransform: "uppercase",
+    letterSpacing: 1.2,
+  },
+  heroTitle: {
     color: THEME.on_surface,
+    fontFamily: THEME.fonts.display,
+    fontSize: 32,
+    lineHeight: 36,
+    letterSpacing: -1.2,
+    marginTop: 12,
   },
-  button: {
+  heroCopy: {
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.body,
+    fontSize: 15,
+    lineHeight: 22,
+    marginTop: 14,
+  },
+  googleButton: {
+    backgroundColor: THEME.primary,
     borderRadius: THEME.radius.md,
-    paddingVertical: 14,
-    marginTop: 24,
+    paddingVertical: 16,
     width: "100%",
     alignItems: "center",
+    marginBottom: 14,
   },
-  buttonText: {
+  googleButtonText: {
     color: THEME.on_primary,
     fontFamily: THEME.fonts.title,
     fontSize: 18,
     fontWeight: "700",
   },
-  easyLoginButton: { 
-    backgroundColor: THEME.secondary, 
-    borderRadius: THEME.radius.md,
-    paddingVertical: 14,
-    marginTop: 16,
+  devButton: {
     width: "100%",
     alignItems: "center",
-  },
-  easyLoginText: {
-    color: "white",
-    fontFamily: THEME.fonts.title,
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  googleButton: {
-    backgroundColor: "white",
+    paddingVertical: 16,
+    backgroundColor: THEME.surface_container_high,
     borderRadius: THEME.radius.md,
-    borderWidth: 1,
-    borderColor: THEME.surface_container_highest,
-    paddingVertical: 14,
-    marginTop: 24,
-    width: "100%",
-    alignItems: "center",
   },
-  googleButtonText: {
+  devButtonText: {
     color: THEME.on_surface,
     fontFamily: THEME.fonts.title,
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 17,
+  },
+  footnote: {
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.body,
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: "center",
+    marginTop: 24,
+    paddingHorizontal: 28,
   },
   row: {
     flexDirection: "row",
