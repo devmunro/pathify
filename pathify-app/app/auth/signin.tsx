@@ -1,5 +1,7 @@
+import Constants from "expo-constants";
 import * as WebBrowser from "expo-web-browser";
 import { useEffect, useState } from "react";
+import { makeRedirectUri } from "expo-auth-session";
 import * as Google from "expo-auth-session/providers/google";
 import { 
   View, 
@@ -19,6 +21,9 @@ import { THEME } from "@/constants/Theme";
 
 WebBrowser.maybeCompleteAuthSession();
 
+const ANDROID_PACKAGE_NAME = "com.highforce.pathify";
+const ANDROID_REDIRECT_URI = `${ANDROID_PACKAGE_NAME}:/oauthredirect`;
+
 /**
  * Main authentication screen for Pathify.
  * Currently supports a development-only one-tap login for rapid testing.
@@ -29,25 +34,54 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const devLoginEnabled = process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
+  const isExpoGo = Constants.executionEnvironment === "storeClient";
+  const redirectUri =
+    Platform.OS === "android"
+      ? ANDROID_REDIRECT_URI
+      : makeRedirectUri({ scheme: "pathify", path: "oauthredirect" });
 
   // Google Auth Request
   const [request, response, promptAsync] = Google.useAuthRequest({
     androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
     webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+    redirectUri,
+    scopes: ["openid", "profile", "email"],
   });
 
   useEffect(() => {
+    const finishGoogleLogin = async (idToken: string) => {
+      try {
+        setLoading(true);
+        await api.auth.loginWithGoogle(idToken);
+        router.replace("/(tabs)/home");
+      } catch (e: any) {
+        Alert.alert("Google Login Error", e.message || "Failed to authenticate.");
+      } finally {
+        setLoading(false);
+      }
+    };
+
     if (request) {
       console.log(`[AUTH] Redirect URI: ${request.redirectUri}`);
       console.log(`[AUTH] Auth URL: ${request.url}`);
       console.log(`[AUTH] App scheme: pathify`);
-      console.log(`[AUTH] Android package: com.highforce.pathify`);
-      console.log(`[AUTH] For Android native OAuth, ensure the Android Client ID uses package com.highforce.pathify and the correct SHA-1 fingerprint.`);
+      console.log(`[AUTH] Android package: ${ANDROID_PACKAGE_NAME}`);
+      console.log(`[AUTH] Expo execution environment: ${Constants.executionEnvironment}`);
+      console.log(`[AUTH] For Android native OAuth, ensure the Android Client ID uses package ${ANDROID_PACKAGE_NAME} and the correct SHA-1 fingerprint.`);
     }
     if (response?.type === "success") {
-      const { idToken } = response.authentication || {};
+      const idToken =
+        response.authentication?.idToken ||
+        response.params?.id_token;
+
       if (idToken) {
-        handleGoogleLogin(idToken);
+        void finishGoogleLogin(idToken);
+      } else {
+        console.log("[AUTH] Google success response missing id_token:", response);
+        Alert.alert(
+          "Google Login Error",
+          "Google did not return an ID token. Please try again."
+        );
       }
     }
     if (response?.type === "error") {
@@ -61,18 +95,18 @@ export default function LoginScreen() {
       console.log("[AUTH] Google auth error response:", response);
       Alert.alert("Google Login Error", details);
     }
-  }, [response, request]);
+  }, [response, request, router]);
 
-  const handleGoogleLogin = async (idToken: string) => {
-    try {
-      setLoading(true);
-      await api.auth.loginWithGoogle(idToken);
-      router.replace("/(tabs)/home");
-    } catch (e: any) {
-      Alert.alert("Google Login Error", e.message || "Failed to authenticate.");
-    } finally {
-      setLoading(false);
+  const handleGooglePress = async () => {
+    if (Platform.OS === "android" && isExpoGo) {
+      Alert.alert(
+        "Use a development build for Google sign-in",
+        "Expo Go cannot reliably claim the Android OAuth callback for this app. Install a dev build or release build so Google can return to the Pathify sign-in route."
+      );
+      return;
     }
+
+    await promptAsync();
   };
 
   const handleLogin = async () => {
@@ -159,7 +193,9 @@ export default function LoginScreen() {
       ) : null}
 
       <Pressable
-        onPress={() => promptAsync()}
+        onPress={() => {
+          void handleGooglePress();
+        }}
         disabled={!request || loading}
         style={({ pressed }) => [
           styles.googleButton,

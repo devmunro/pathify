@@ -6,11 +6,21 @@ from schemas.user import UserOut
 from db import db
 from utils.jwt_utils import create_jwt
 from datetime import datetime, timezone
-from core.config import GOOGLE_CLIENT_ID
+from core.config import GOOGLE_CLIENT_IDS
 from bson import ObjectId
 
 router = APIRouter()
 print("Auth router loaded")
+
+
+def _verify_google_id_token(token: str) -> dict:
+    idinfo = id_token.verify_oauth2_token(token, requests.Request())
+    audience = idinfo.get("aud")
+
+    if audience not in GOOGLE_CLIENT_IDS:
+        raise ValueError(f"Unexpected Google token audience: {audience}")
+
+    return idinfo
 
 @router.post("/login/dev", response_model=dict)
 async def dev_login(data: dict):
@@ -79,14 +89,13 @@ async def google_login(data: GoogleLoginSchema):
     """
     try:
         try:
-            idinfo = id_token.verify_oauth2_token(
-                data.id_token, requests.Request(), GOOGLE_CLIENT_ID
-            )
+            idinfo = _verify_google_id_token(data.id_token)
             email = idinfo["email"]
             name = idinfo.get("name", "Google User")
             google_id = idinfo["sub"]
             profile_picture = idinfo.get("picture", None)
-        except ValueError:
+        except ValueError as exc:
+            print(f"[AUTH] Invalid Google token: {exc}")
             raise HTTPException(status_code=400, detail="Invalid Google token")
 
         now_utc = datetime.now(timezone.utc)
