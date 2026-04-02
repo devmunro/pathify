@@ -5,7 +5,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../utils/api';
 import * as Haptics from 'expo-haptics';
 import { 
-  kmToMiles, 
   metersToFeet, 
   formatDuration, 
   formatDate,
@@ -23,7 +22,6 @@ export default function HikeDetails() {
   const [hike, setHike] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const { showToast } = useToast();
-  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     const fetchHike = async () => {
@@ -41,33 +39,7 @@ export default function HikeDetails() {
     fetchHike();
   }, [id]);
 
-  const handleDownload = async () => {
-    if (!hike || !hike.path) {
-      showToast("Download failed: No path data", "error");
-      return;
-    }
-    
-    setDownloading(true);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    
-    try {
-      const bounds = getBoundsFromPath(hike.path);
-      if (!bounds) throw new Error("Could not determine bounds");
-      
-      await offlineManager.downloadRegion(
-        `hike_${hike.id}`,
-        bounds.sw,
-        bounds.ne
-      );
-      
-      showToast("Hike downloaded for offline use!", "success");
-    } catch (e) {
-      console.error(e);
-      showToast("Download failed", "error");
-    } finally {
-      setDownloading(false);
-    }
-  };
+
 
   if (loading) {
     return (
@@ -88,10 +60,16 @@ export default function HikeDetails() {
     );
   }
 
-  const miles = kmToMiles(hike.distance_km);
-  const feet = metersToFeet(hike.elevation_gain_m);
-  const pace = hike.duration_minutes / (miles || 1);
-  const diff = getDifficultyInfo(hike.difficulty);
+  const elevationGain = hike.elevation_gain_m || 0;
+  const distanceKm = hike.distance_km || 0;
+  const durationMins = hike.duration_minutes || 0;
+
+  const feet = metersToFeet(elevationGain);
+  const maxAltMeters = hike.path && hike.path.length ? Math.max(...hike.path.map((p: any) => p[2] || 0)) : elevationGain;
+  const maxAltFeet = metersToFeet(maxAltMeters);
+  const pace = distanceKm > 0 ? durationMins / distanceKm : 0;
+  const derivedDiff = (distanceKm < 5 && elevationGain < 150) ? 1 : (distanceKm > 15 || elevationGain > 500) ? 5 : 3;
+  const diff = getDifficultyInfo(hike.difficulty || derivedDiff);
 
   const StatCard = ({ icon, label, value, subValue }: any) => (
     <View style={styles.statCard}>
@@ -139,41 +117,16 @@ export default function HikeDetails() {
             </View>
           </View>
 
-          <View style={styles.actionRow}>
-            <TouchableOpacity 
-              style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}
-              onPress={handleDownload}
-              disabled={downloading}
-            >
-              {downloading ? (
-                <ActivityIndicator size="small" color={THEME.primary} />
-              ) : (
-                <>
-                  <Ionicons name="cloud-download-outline" size={18} color={THEME.primary} />
-                  <Text style={styles.miniActionText}>Offline</Text>
-                </>
-              )}
-            </TouchableOpacity>
-            
-            <TouchableOpacity style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}>
-              <Ionicons name="share-outline" size={18} color={THEME.primary} />
-              <Text style={styles.miniActionText}>Share</Text>
-            </TouchableOpacity>
 
-            <TouchableOpacity style={[styles.miniAction, { backgroundColor: THEME.surface_container_lowest }]}>
-               <Ionicons name="heart-outline" size={18} color={THEME.primary} />
-               <Text style={styles.miniActionText}>Fav</Text>
-            </TouchableOpacity>
-          </View>
 
           <View style={styles.mainStats}>
               <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{miles.toFixed(2)}</Text>
-                <Text style={styles.mainStatLab}>MILES</Text>
+                <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
+                <Text style={styles.mainStatLab}>KILOMETERS</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{formatDuration(hike.duration_minutes)}</Text>
+                <Text style={styles.mainStatVal}>{formatDuration(durationMins)}</Text>
                 <Text style={styles.mainStatLab}>DURATION</Text>
               </View>
              <View style={styles.divider} />
@@ -188,53 +141,42 @@ export default function HikeDetails() {
              <StatCard 
                icon="speedometer-outline" 
                label="AVERAGE PACE" 
-               value={`${Math.floor(pace)}'${Math.round((pace % 1) * 60).toString().padStart(2, '0')}"`}
-               subValue="min / mile"
+               value={pace > 0 && isFinite(pace) ? `${Math.floor(pace)}'${Math.round((pace % 1) * 60).toString().padStart(2, '0')}"` : "N/A"}
+               subValue="min / km"
              />
              <StatCard 
                icon="trending-up-outline" 
                label="MAX ALTITUDE" 
-               value="9,420 ft"
+               value={`${Math.round(maxAltFeet).toLocaleString()} ft`}
                subValue="Peak elevation"
              />
              <StatCard 
                icon="flame-outline" 
                label="EST. CALORIES" 
-               value={`${Math.round(miles * 100)}`}
+               value={`${Math.round(distanceKm * 65)}`}
                subValue="kcal burned"
              />
              <StatCard 
                icon="fitness-outline" 
                label="EFFORT LEVEL" 
-               value={hike.difficulty > 2 ? "High" : "Moderate"}
+               value={diff.label}
                subValue="Based on elevation"
              />
           </View>
 
-          <View style={styles.section}>
-            <Text style={styles.sectionHeader}>TERRAIN & ENVIRONMENT</Text>
-            <View style={styles.tagsRow}>
-               {hike.terrain_tags?.length > 0 ? hike.terrain_tags.map((tag: string) => (
-                 <View key={tag} style={styles.tag}>
-                   <Text style={styles.tagText}>{tag.toUpperCase()}</Text>
-                 </View>
-               )) : (
-                 <View style={styles.tag}>
-                   <Text style={styles.tagText}>MOUNTAIN</Text>
-                 </View>
-               )}
-               <View style={styles.tag}>
-                   <Text style={styles.tagText}>FOREST</Text>
-               </View>
+          {hike.terrain_tags && hike.terrain_tags.length > 0 && (
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>TERRAIN & ENVIRONMENT</Text>
+              <View style={styles.tagsRow}>
+                 {hike.terrain_tags.map((tag: string) => (
+                   <View key={tag} style={styles.tag}>
+                     <Text style={styles.tagText}>{tag.toUpperCase()}</Text>
+                   </View>
+                 ))}
+              </View>
             </View>
-          </View>
+          )}
 
-          <View style={styles.aboutSection}>
-            <Text style={styles.sectionHeader}>JOURNEY SUMMARY</Text>
-            <Text style={styles.description}>
-               This journey represents a significant commitment to the trail. You maintained a consistent pace of {Math.floor(pace)} minutes per mile across varying terrain. Your total vertical ascent of {Math.round(feet).toLocaleString()} feet places this among your top 20% of recorded activities this month.
-            </Text>
-          </View>
 
           <TouchableOpacity 
             style={styles.actionButton}

@@ -9,7 +9,7 @@ import { syncManager } from '../utils/syncManager';
 
 const LOCATION_TRACKING_TASK = 'hike-location-tracking';
 const LOCATION_UPDATE_EVENT = 'location-update';
-const ALPHA = 0.4; // Low-pass filter for smoothing
+const ALPHA = 0.8; // Reduced smoothing (higher responsiveness)
 
 // Define the background task outside the component
 TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
@@ -86,7 +86,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
               accuracy: Location.Accuracy.BestForNavigation,
               timeInterval: 5000,
-              distanceInterval: 10,
+              distanceInterval: 2,
               foregroundService: {
                 notificationTitle: "Pathify: Resuming Hike",
                 notificationBody: "Tracking your journey...",
@@ -173,8 +173,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     
     if (lastLocation.current) {
       const d = getDistance(lastLocation.current[1], lastLocation.current[0], currLat, currLng);
-      // Only record if moved more than 5 meters to filter horizontal jitter
-      if (d > 5) { 
+      // Only record if moved more than 2 meters to filter horizontal jitter
+      if (d > 2) { 
         const newDistance = currentDistance + d;
         setCurrentDistance(newDistance); 
         
@@ -267,7 +267,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
       accuracy: Location.Accuracy.BestForNavigation,
       timeInterval: 5000,
-      distanceInterval: 10,
+      distanceInterval: 2,
       foregroundService: {
         notificationTitle: "Pathify: Recording Hike",
         notificationBody: "Tracking your journey...",

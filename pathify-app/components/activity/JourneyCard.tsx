@@ -7,7 +7,6 @@ import { THEME } from "@/constants/Theme";
 import { 
   formatDate, 
   formatDuration, 
-  kmToMiles, 
   metersToFeet, 
   getDifficultyInfo 
 } from "../../utils/geo";
@@ -58,7 +57,7 @@ export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
         <View style={styles.metricsRow}>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>DISTANCE</Text>
-            <Text style={styles.metricValue}>{kmToMiles(item.distance_km).toFixed(1)} mi</Text>
+            <Text style={styles.metricValue}>{item.distance_km.toFixed(1)} km</Text>
           </View>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>DURATION</Text>

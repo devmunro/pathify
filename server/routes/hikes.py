@@ -3,6 +3,7 @@ from db import db
 from utils.jwt_utils import get_current_user
 from schemas.hike import HikeCreate, HikeUpdate, HikeOut, GPSPoint, HikeLiveOut
 from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
+from schemas.activity import ActivityResponse, ActivityItem
 import uuid
 from bson import ObjectId
 from datetime import datetime, timezone
@@ -382,4 +383,43 @@ async def delete_user_planned_hike(hike_id: str, current_user=Depends(get_curren
         return {"status": "success", "message": "Planned hike deleted"}
     except Exception as e:
         print(f"❌ ERROR in DELETE /user-planned/{hike_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/activity", response_model=ActivityResponse)
+async def get_activity_feed(current_user=Depends(get_current_user)):
+    """Unified feed of recorded hikes only."""
+    try:
+        user_id = ObjectId(current_user["user_id"])
+        
+        # Fetch Recorded Hikes only
+        recorded_cursor = db.hikes.find({"user_id": user_id}).sort("start_time", -1)
+        recorded_hikes = []
+        async for h in recorded_cursor:
+            dur_sec = h.get("duration", 0)
+            if not dur_sec and h.get("end_time") and h.get("start_time"):
+                dur_sec = (h["end_time"] - h["start_time"]).total_seconds()
+            
+            recorded_hikes.append(ActivityItem(
+                id=str(h["_id"]),
+                title=h.get("title", "Unnamed Hike"),
+                type="recorded",
+                distance_km=h.get("distance_km", 0.0),
+                elevation_gain_m=h.get("elevation_gain_m", 0.0),
+                duration_minutes=dur_sec / 60,
+                start_time=h.get("start_time"),
+                difficulty=h.get("difficulty", 2),
+                terrain_tags=h.get("terrain_tags", [])
+            ))
+
+        total_dist = sum(h.distance_km for h in recorded_hikes)
+        total_elev = sum(h.elevation_gain_m for h in recorded_hikes)
+        
+        return ActivityResponse(
+            items=recorded_hikes,
+            total_hikes=len(recorded_hikes),
+            total_miles=round(total_dist * 0.621371, 1),
+            total_elevation=round(total_elev, 0)
+        )
+    except Exception as e:
+        print(f"❌ ERROR in /hike/activity: {e}")
         raise HTTPException(status_code=500, detail=str(e))

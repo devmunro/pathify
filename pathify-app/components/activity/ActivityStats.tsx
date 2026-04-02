@@ -1,7 +1,6 @@
 import React from "react";
 import { View, Text, StyleSheet, Dimensions } from "react-native";
 import { THEME } from "@/constants/Theme";
-import { kmToMiles } from "../../utils/geo";
 
 const { width } = Dimensions.get("window");
 
@@ -25,8 +24,8 @@ export const ActivityStats: React.FC<ActivityStatsProps> = ({ stats }) => {
         <Text style={styles.statLabel}>HIKES</Text>
       </View>
       <View style={styles.statBox}>
-        <Text style={styles.statNum}>{kmToMiles(stats?.total_miles || 0).toFixed(1)}</Text>
-        <Text style={styles.statLabel}>MILES</Text>
+        <Text style={styles.statNum}>{(stats?.total_miles || 0).toFixed(1)}</Text>
+        <Text style={styles.statLabel}>KILOMETERS</Text>
       </View>
       <View style={styles.statBox}>
         <Text style={styles.statNum}>
