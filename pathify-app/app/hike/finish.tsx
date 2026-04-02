@@ -6,7 +6,6 @@ import { api } from '../../utils/api';
 import * as Haptics from 'expo-haptics';
 import { useToast } from '../../components/ToastProvider';
 import { 
-  kmToMiles, 
   metersToFeet, 
   formatDuration 
 } from '../../utils/geo';
@@ -27,16 +26,14 @@ export default function FinishHike() {
   const [description, setDescription] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
-  // Parse stats from params
-  const distanceKm = parseFloat(params.distance as string || "0") / 1000;
-  const durationSec = parseInt(params.duration as string || "0");
-  const elevationGain = parseFloat(params.elevation as string || "0");
+  const distanceKm = (Number(params.distance) || 0) / 1000;
+  const durationSec = Number(params.duration) || 0;
+  const elevationGain = Number(params.elevation) || 0;
   const path = JSON.parse(params.path as string || "[]");
 
-  const miles = kmToMiles(distanceKm);
   const feet = metersToFeet(elevationGain);
   
-  const averagePace = miles > 0 ? (durationSec / 60) / miles : 0;
+  const averagePace = distanceKm > 0 ? (durationSec / 60) / distanceKm : 0;
   const isPathValid = path && path.length >= 2 && distanceKm > 0.01;
 
   const handleSave = async () => {
@@ -57,6 +54,9 @@ export default function FinishHike() {
     });
 
     try {
+      const defaultDifficulty = (distanceKm < 5 && elevationGain < 150) ? 1 : 
+                                (distanceKm > 15 || elevationGain > 500) ? 5 : 3;
+
       const response = await api.hikes.create({
         title,
         description,
@@ -64,7 +64,7 @@ export default function FinishHike() {
         duration_minutes: durationSec / 60,
         elevation_gain_m: elevationGain,
         path: formattedPath,
-        difficulty: 3,
+        difficulty: defaultDifficulty,
         is_completed: true,
         start_time: new Date().toISOString()
       });
@@ -167,8 +167,8 @@ export default function FinishHike() {
 
           <View style={styles.mainStats}>
               <View style={styles.mainStat}>
-                 <Text style={styles.mainStatVal}>{miles.toFixed(2)}</Text>
-                 <Text style={styles.mainStatLab}>MILES</Text>
+                 <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
+                 <Text style={styles.mainStatLab}>KILOMETERS</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.mainStat}>
@@ -186,13 +186,13 @@ export default function FinishHike() {
              <StatCard 
                icon="speedometer-outline" 
                label="AVERAGE PACE" 
-               value={`${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, '0')}"`}
-               subValue="min / mile"
+               value={averagePace > 0 && isFinite(averagePace) ? `${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, '0')}"` : "N/A"}
+               subValue="min / km"
              />
              <StatCard 
                icon="flame-outline" 
                label="EST. CALORIES" 
-               value={`${Math.round(miles * 105)}`}
+               value={`${Math.round(distanceKm * 65)}`}
                subValue="kcal burned"
              />
           </View>

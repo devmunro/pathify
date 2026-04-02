@@ -1,4 +1,6 @@
-import { useState } from "react";
+import * as WebBrowser from "expo-web-browser";
+import { useEffect, useState } from "react";
+import * as Google from "expo-auth-session/providers/google";
 import { 
   View, 
   Text, 
@@ -15,6 +17,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { api } from "../../utils/api";
 import { THEME } from "@/constants/Theme";
 
+WebBrowser.maybeCompleteAuthSession();
+
 /**
  * Main authentication screen for Pathify.
  * Currently supports a development-only one-tap login for rapid testing.
@@ -24,6 +28,52 @@ export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const devLoginEnabled = process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
+
+  // Google Auth Request
+  const [request, response, promptAsync] = Google.useAuthRequest({
+    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+  });
+
+  useEffect(() => {
+    if (request) {
+      console.log(`[AUTH] Redirect URI: ${request.redirectUri}`);
+      console.log(`[AUTH] Auth URL: ${request.url}`);
+      console.log(`[AUTH] App scheme: pathify`);
+      console.log(`[AUTH] Android package: com.highforce.pathify`);
+      console.log(`[AUTH] For Android native OAuth, ensure the Android Client ID uses package com.highforce.pathify and the correct SHA-1 fingerprint.`);
+    }
+    if (response?.type === "success") {
+      const { idToken } = response.authentication || {};
+      if (idToken) {
+        handleGoogleLogin(idToken);
+      }
+    }
+    if (response?.type === "error") {
+      const details =
+        response.error?.description ||
+        response.params?.error_description ||
+        response.error?.message ||
+        response.params?.error ||
+        "Google rejected the request.";
+
+      console.log("[AUTH] Google auth error response:", response);
+      Alert.alert("Google Login Error", details);
+    }
+  }, [response, request]);
+
+  const handleGoogleLogin = async (idToken: string) => {
+    try {
+      setLoading(true);
+      await api.auth.loginWithGoogle(idToken);
+      router.replace("/(tabs)/home");
+    } catch (e: any) {
+      Alert.alert("Google Login Error", e.message || "Failed to authenticate.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleLogin = async () => {
     if (!email) {
@@ -66,63 +116,81 @@ export default function LoginScreen() {
         <Text style={styles.tagline}>Explore the outdoors</Text>
       </View>
 
-      <View style={styles.form}>
-        <TextInput
-          placeholder="Email (dummy)"
-          value={email}
-          onChangeText={setEmail}
-          style={styles.input}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          placeholderTextColor={THEME.text_dim}
-        />
-        <TextInput
-          placeholder="Password (dummy)"
-          value={password}
-          onChangeText={setPassword}
-          style={styles.input}
-          secureTextEntry
-          placeholderTextColor={THEME.text_dim}
-        />
-      </View>
+      {devLoginEnabled ? (
+        <>
+          <View style={styles.form}>
+            <TextInput
+              placeholder="Email (dummy)"
+              value={email}
+              onChangeText={setEmail}
+              style={styles.input}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              placeholderTextColor={THEME.text_dim}
+            />
+            <TextInput
+              placeholder="Password (dummy)"
+              value={password}
+              onChangeText={setPassword}
+              style={styles.input}
+              secureTextEntry
+              placeholderTextColor={THEME.text_dim}
+            />
+          </View>
+
+          <Pressable
+            onPress={handleLogin}
+            disabled={loading}
+            style={({ pressed }) => [
+              styles.button,
+              { backgroundColor: pressed ? THEME.primary_container : THEME.primary },
+              loading && { opacity: 0.7 }
+            ]}
+          >
+            {loading ? (
+              <ActivityIndicator color={THEME.on_primary} />
+            ) : (
+              <Text style={styles.buttonText}>
+                Login with Email
+              </Text>
+            )}
+          </Pressable>
+        </>
+      ) : null}
 
       <Pressable
-        onPress={handleLogin}
-        disabled={loading}
+        onPress={() => promptAsync()}
+        disabled={!request || loading}
         style={({ pressed }) => [
-          styles.button,
-          { backgroundColor: pressed ? THEME.primary_container : THEME.primary },
-          loading && { opacity: 0.7 }
-        ]}
-      >
-        {loading ? (
-          <ActivityIndicator color={THEME.on_primary} />
-        ) : (
-          <Text style={styles.buttonText}>
-            Login with Email
-          </Text>
-        )}
-      </Pressable>
-
-      <Pressable
-        onPress={handleEasyLogin}
-        disabled={loading}
-        style={({ pressed }) => [
-          styles.easyLoginButton,
-          { opacity: pressed ? 0.8 : 1 }
+          styles.googleButton,
+          { opacity: (pressed || !request) ? 0.8 : 1 }
         ]}
       >
         <View style={styles.row}>
-          <Ionicons name="flash" size={18} color="white" />
-          <Text style={styles.easyLoginText}>
-            One-Tap Dev Login
+          <Ionicons name="logo-google" size={20} color={THEME.primary} />
+          <Text style={styles.googleButtonText}>
+            Continue with Google
           </Text>
         </View>
       </Pressable>
 
-      <View style={styles.footer}>
-        <Text style={styles.disabledText}>Google Login disabled for now</Text>
-      </View>
+      {devLoginEnabled ? (
+        <Pressable
+          onPress={handleEasyLogin}
+          disabled={loading}
+          style={({ pressed }) => [
+            styles.easyLoginButton,
+            { opacity: pressed ? 0.8 : 1 }
+          ]}
+        >
+          <View style={styles.row}>
+            <Ionicons name="flash" size={18} color="white" />
+            <Text style={styles.easyLoginText}>
+              One-Tap Dev Login
+            </Text>
+          </View>
+        </Pressable>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -193,18 +261,25 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "700",
   },
+  googleButton: {
+    backgroundColor: "white",
+    borderRadius: THEME.radius.md,
+    borderWidth: 1,
+    borderColor: THEME.surface_container_highest,
+    paddingVertical: 14,
+    marginTop: 24,
+    width: "100%",
+    alignItems: "center",
+  },
+  googleButtonText: {
+    color: THEME.on_surface,
+    fontFamily: THEME.fonts.title,
+    fontSize: 18,
+    fontWeight: "700",
+  },
   row: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-  },
-  footer: {
-    marginTop: 32,
-  },
-  disabledText: {
-    fontFamily: THEME.fonts.body,
-    fontSize: 14,
-    color: THEME.text_dim,
-    fontStyle: "italic",
   },
 });

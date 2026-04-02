@@ -70,13 +70,6 @@ export function formatDate(dateStr: string, includeTime = true): string {
 }
 
 /**
- * Converts KM to Miles.
- */
-export function kmToMiles(km: number): number {
-  return km * CONVERSIONS.KM_TO_MILES;
-}
-
-/**
  * Converts Meters to Feet.
  */
 export function metersToFeet(meters: number): number {

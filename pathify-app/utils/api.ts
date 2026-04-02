@@ -1,6 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { syncManager } from "./syncManager";
-import { kmToMiles } from "./geo";
 
 /**
  * Custom error class for Pathify API errors.
@@ -352,7 +351,7 @@ export const api = {
           ...data,
           items: [...pendingItems, ...data.items],
           total_hikes: (data.total_hikes || 0) + pendingItems.length,
-          total_miles: (data.total_miles || 0) + pendingItems.reduce((acc, item) => acc + kmToMiles(item.distance_km), 0),
+          total_miles: (data.total_miles || 0) + pendingItems.reduce((acc, item) => acc + item.distance_km, 0),
           total_elevation: (data.total_elevation || 0) + pendingItems.reduce((acc, item) => acc + item.elevation_gain_m, 0),
         };
       }
