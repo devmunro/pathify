@@ -1,0 +1,46 @@
+from fastapi import HTTPException
+
+from core.config import (
+    ALLOWED_HOSTS,
+    API_DOCS_ENABLED,
+    AUTH_RATE_LIMIT_ATTEMPTS,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    CORS_ALLOWED_ORIGINS,
+    DEV_AUTH_ENABLED,
+    EDITOR_WRITE_RATE_LIMIT_ATTEMPTS,
+    EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS,
+    GOOGLE_CLIENT_IDS,
+    IS_PRODUCTION,
+    JWT_SECRET,
+)
+
+
+def validate_runtime_config() -> None:
+    """
+    Fail fast on unsafe or incomplete production configuration.
+    """
+    if not JWT_SECRET:
+        raise RuntimeError("JWT_SECRET must be configured")
+
+    if not GOOGLE_CLIENT_IDS:
+        raise RuntimeError("At least one Google client ID must be configured")
+
+    if AUTH_RATE_LIMIT_ATTEMPTS <= 0 or AUTH_RATE_LIMIT_WINDOW_SECONDS <= 0:
+        raise RuntimeError("Auth rate limit configuration must be positive")
+
+    if EDITOR_WRITE_RATE_LIMIT_ATTEMPTS <= 0 or EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS <= 0:
+        raise RuntimeError("Editor write rate limit configuration must be positive")
+
+    if IS_PRODUCTION:
+        if DEV_AUTH_ENABLED:
+            raise RuntimeError("DEV_AUTH_ENABLED must be false in production")
+        if not CORS_ALLOWED_ORIGINS:
+            raise RuntimeError("CORS_ALLOWED_ORIGINS must be set in production")
+        if any("localhost" in origin or "127.0.0.1" in origin for origin in CORS_ALLOWED_ORIGINS):
+            raise RuntimeError("CORS_ALLOWED_ORIGINS must not include localhost in production")
+        if API_DOCS_ENABLED:
+            raise RuntimeError("API_DOCS_ENABLED must be false in production")
+        if not ALLOWED_HOSTS:
+            raise RuntimeError("ALLOWED_HOSTS must be set in production")
+        if "*" in ALLOWED_HOSTS:
+            raise RuntimeError("ALLOWED_HOSTS must not contain wildcard in production")
