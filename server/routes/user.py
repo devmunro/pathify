@@ -1,125 +1,116 @@
-from fastapi import APIRouter, HTTPException, Depends
-from bson import ObjectId
-from db import db
-from schemas.user import UserOut, UserUpdate
-from schemas.editor_hike import EditorHikeOut
-from utils.jwt_utils import get_current_user
 from typing import List
 
+from bson import ObjectId
+from fastapi import APIRouter, Depends, HTTPException
+
+from db import db
+from schemas.editor_hike import EditorHikeOut
+from schemas.user import UserOut, UserUpdate
+from services.db_utils import parse_object_id, resolve_current_user_id
+from services.observability import get_logger, log_route_exception
+from services.user_service import (
+    build_user_stats_pipeline,
+    ensure_user_doc,
+    parse_favourite_object_ids,
+    serialize_faved_hikes,
+    serialize_user_doc,
+    serialize_user_stats,
+    toggle_favourite_id,
+)
+from utils.jwt_utils import get_current_user_record
+
 router = APIRouter()
+logger = get_logger(__name__)
+
 
 @router.get("/me", response_model=UserOut)
-async def get_me(current_user=Depends(get_current_user)):
+async def get_me(current_user=Depends(get_current_user_record)):
     """
     Returns the current logged-in user's info.
     """
-    user_id = ObjectId(current_user["user_id"])
-    user_doc = await db.users.find_one({"_id": user_id})
-    if not user_doc:
-        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        user_doc = await db.users.find_one({"_id": resolve_current_user_id(current_user)})
+        return serialize_user_doc(ensure_user_doc(user_doc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "users.get_me", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
 
-    # Map MongoDB document to UserOut Pydantic model
-    return UserOut(
-        id=str(user_doc["_id"]),
-        email=user_doc.get("email"),
-        name=user_doc.get("name"),
-        profile_picture=user_doc.get("profile_picture"),
-        bio=user_doc.get("bio"),
-        location=user_doc.get("location"),
-        units=user_doc.get("units", "metric"),
-        created_at=user_doc.get("created_at"),
-        last_login=user_doc.get("last_login"),
-        provider=user_doc.get("provider", "local")
-    )
 
 @router.patch("/me", response_model=UserOut)
-async def update_me(user_update: UserUpdate, current_user=Depends(get_current_user)):
+async def update_me(user_update: UserUpdate, current_user=Depends(get_current_user_record)):
     """
     Updates the current user's profile information.
     """
-    user_id = ObjectId(current_user["user_id"])
-    
-    # Extract only provided fields
-    update_data = user_update.model_dump(exclude_unset=True)
-    if not update_data:
-        raise HTTPException(status_code=400, detail="No fields to update")
+    try:
+        update_data = user_update.model_dump(exclude_unset=True)
+        if not update_data:
+            raise HTTPException(status_code=400, detail="No fields to update")
 
-    await db.users.update_one({"_id": user_id}, {"$set": update_data})
-    
-    # Return updated user
-    return await get_me(current_user)
+        await db.users.update_one({"_id": resolve_current_user_id(current_user)}, {"$set": update_data})
+        return await get_me(current_user)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "users.update_me", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
 
 @router.get("/stats")
-async def get_user_stats(current_user=Depends(get_current_user)):
+async def get_user_stats(current_user=Depends(get_current_user_record)):
     """
     Aggregates all hike data for the current user to provide performance stats.
     """
-    user_id = ObjectId(current_user["user_id"])
-    
-    pipeline = [
-        {"$match": {"user_id": user_id}},
-        {"$group": {
-            "_id": None,
-            "total_distance": {"$sum": "$distance_km"},
-            "total_elevation": {"$sum": "$elevation_gain_m"},
-            "hike_count": {"$sum": 1}
-        }}
-    ]
-    
-    result = await db.hikes.aggregate(pipeline).to_list(length=1)
-    
-    if not result:
-        return {
-            "total_distance": 0.0,
-            "total_elevation": 0.0,
-            "hike_count": 0
-        }
-        
-    stats = result[0]
-    return {
-        "total_distance": round(stats["total_distance"], 2),
-        "total_elevation": round(stats["total_elevation"], 1),
-        "hike_count": stats["hike_count"]
-    }
+    try:
+        pipeline = build_user_stats_pipeline(resolve_current_user_id(current_user))
+        result = await db.hikes.aggregate(pipeline).to_list(length=1)
+        return serialize_user_stats(result)
+    except Exception as exc:
+        log_route_exception(logger, "users.stats", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
 
 @router.post("/fave/{hike_id}")
-async def toggle_fave_hike(hike_id: str, current_user=Depends(get_current_user)):
+async def toggle_fave_hike(hike_id: str, current_user=Depends(get_current_user_record)):
     """
     Toggles an editor hike in the user's favorites list.
     """
-    user_id = ObjectId(current_user["user_id"])
-    user = await db.users.find_one({"_id": user_id})
-    
-    faves = user.get("faved_hike_ids", [])
-    if hike_id in faves:
-        faves.remove(hike_id)
-        action = "removed"
-    else:
-        faves.append(hike_id)
-        action = "added"
-        
-    await db.users.update_one({"_id": user_id}, {"$set": {"faved_hike_ids": faves}})
-    return {"status": "success", "action": action, "faved_hike_ids": faves}
+    try:
+        user_object_id = resolve_current_user_id(current_user)
+        user_doc = ensure_user_doc(await db.users.find_one({"_id": user_object_id}))
+        editor_hike = await db.editor_routes.find_one({"_id": parse_object_id(hike_id, "Invalid editor hike id")})
+        if not editor_hike:
+            raise HTTPException(status_code=404, detail="Editor hike not found")
+
+        action, fave_ids = toggle_favourite_id(user_doc.get("faved_hike_ids", []), hike_id)
+        await db.users.update_one(
+            {"_id": user_object_id},
+            {"$set": {"faved_hike_ids": fave_ids}},
+        )
+        return {"status": "success", "action": action, "faved_hike_ids": fave_ids}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "users.toggle_fave", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
 
 @router.get("/faves", response_model=List[EditorHikeOut])
-async def get_faved_hikes(current_user=Depends(get_current_user)):
+async def get_faved_hikes(current_user=Depends(get_current_user_record)):
     """
     Returns full details for all editor hikes favorited by the user.
     """
-    user_id = ObjectId(current_user["user_id"])
-    user = await db.users.find_one({"_id": user_id})
-    fave_ids = user.get("faved_hike_ids", [])
-    
-    if not fave_ids:
-        return []
-        
-    # Convert string IDs back to ObjectIds for the query
-    obj_ids = [ObjectId(fid) for fid in fave_ids if ObjectId.is_valid(fid)]
-    
-    hikes_cursor = db.editor_routes.find({"_id": {"$in": obj_ids}})
-    hikes = []
-    async for h in hikes_cursor:
-        h["id"] = str(h["_id"])
-        hikes.append(EditorHikeOut(**h))
-        
-    return hikes
+    try:
+        user_doc = ensure_user_doc(await db.users.find_one({"_id": resolve_current_user_id(current_user)}))
+        fave_ids = user_doc.get("faved_hike_ids", [])
+        if not fave_ids:
+            return []
+
+        hikes_cursor = db.editor_routes.find({"_id": {"$in": parse_favourite_object_ids(fave_ids)}})
+        return await serialize_faved_hikes(hikes_cursor)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "users.get_faves", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")

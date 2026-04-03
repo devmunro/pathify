@@ -10,6 +10,7 @@ class UserBase(BaseModel):
     location: Optional[str] = None
     units: str = "metric"  # "metric" or "imperial"
     faved_hike_ids: list[str] = []
+    role: str = "user"
 
 class UserCreate(UserBase):
     password: Optional[str] = None
@@ -40,6 +41,7 @@ class UserOut(UserBase):
                 "bio": "Love the outdoors!",
                 "location": "Colorado, USA",
                 "units": "metric",
+                "role": "editor",
                 "created_at": "2025-09-29T13:42:01Z",
                 "last_login": "2025-09-30T10:00:00Z",
                 "provider": "google"

@@ -1,0 +1,272 @@
+import asyncio
+import sys
+import types
+import unittest
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from bson import ObjectId
+import pydantic.networks as pydantic_networks
+from fastapi import HTTPException
+
+
+def _install_email_validator_stub():
+    module = types.ModuleType("email_validator")
+
+    class EmailNotValidError(ValueError):
+        pass
+
+    class ValidatedEmail:
+        def __init__(self, email: str):
+            self.normalized = email
+            self.local_part = email.split("@", 1)[0]
+
+    def validate_email(email: str, check_deliverability: bool = False):
+        if "@" not in email:
+            raise EmailNotValidError("invalid email")
+        return ValidatedEmail(email.strip())
+
+    module.EmailNotValidError = EmailNotValidError
+    module.validate_email = validate_email
+    sys.modules["email_validator"] = module
+    pydantic_networks.version = lambda _: "2.0.0"
+
+
+_install_email_validator_stub()
+
+from routes.hikes import (  # noqa: E402
+    create_hike,
+    create_user_planned_hike,
+    delete_user_planned_hike,
+    enable_sharing,
+    get_activity_feed,
+    get_hike,
+    get_shared_hike,
+    update_hike,
+)
+import routes.hikes as hikes_module  # noqa: E402
+from schemas.editor_hike import EditorHikeCreate  # noqa: E402
+from schemas.hike import HikeCreate, HikeUpdate  # noqa: E402
+
+
+class FakeCursor:
+    def __init__(self, docs):
+        self.docs = list(docs)
+
+    def sort(self, key, direction):
+        reverse = direction == -1
+        self.docs = sorted(self.docs, key=lambda doc: doc.get(key), reverse=reverse)
+        return self
+
+    async def to_list(self, length=None):
+        if length is None:
+            return list(self.docs)
+        return list(self.docs[:length])
+
+    def __aiter__(self):
+        self._index = 0
+        return self
+
+    async def __anext__(self):
+        if self._index >= len(self.docs):
+            raise StopAsyncIteration
+        item = self.docs[self._index]
+        self._index += 1
+        return item
+
+
+class FakeCollection:
+    def __init__(self):
+        self.docs = {}
+
+    def _matches(self, doc, query):
+        for key, value in query.items():
+            if isinstance(value, dict) and "$in" in value:
+                if doc.get(key) not in value["$in"]:
+                    return False
+                continue
+            if doc.get(key) != value:
+                return False
+        return True
+
+    async def find_one(self, query):
+        for doc in self.docs.values():
+            if self._matches(doc, query):
+                return doc
+        return None
+
+    async def insert_one(self, doc):
+        inserted_id = ObjectId()
+        stored = {**doc, "_id": inserted_id}
+        self.docs[str(inserted_id)] = stored
+        return SimpleNamespace(inserted_id=inserted_id)
+
+    async def update_one(self, query, update):
+        doc = await self.find_one(query)
+        if not doc:
+            return SimpleNamespace(matched_count=0, modified_count=0)
+
+        for key, value in update.get("$set", {}).items():
+            doc[key] = value
+
+        for key, value in update.get("$push", {}).items():
+            existing = doc.setdefault(key, [])
+            existing.extend(value.get("$each", []))
+
+        return SimpleNamespace(matched_count=1, modified_count=1)
+
+    async def delete_one(self, query):
+        for doc_id, doc in list(self.docs.items()):
+            if self._matches(doc, query):
+                del self.docs[doc_id]
+                return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
+
+    def find(self, query):
+        docs = [doc for doc in self.docs.values() if self._matches(doc, query)]
+        return FakeCursor(docs)
+
+
+class FakeDB:
+    def __init__(self):
+        self.hikes = FakeCollection()
+        self.user_routes = FakeCollection()
+
+
+class HikeRoutesTests(unittest.TestCase):
+    def setUp(self):
+        self.fake_db = FakeDB()
+        hikes_module.db = self.fake_db
+        self.user = {"user_id": str(ObjectId()), "email": "owner@example.com"}
+        self.other_user = {"user_id": str(ObjectId()), "email": "other@example.com"}
+
+    def run_async(self, coro):
+        return asyncio.run(coro)
+
+    def _sample_hike(self):
+        return HikeCreate(
+            title="Morning Loop",
+            start_time=datetime(2026, 4, 2, 8, 0, tzinfo=timezone.utc),
+            path=[
+                {
+                    "lat": 51.5,
+                    "lng": -0.12,
+                    "altitude": 25.0,
+                    "timestamp": "2026-04-02T08:00:00Z",
+                },
+                {
+                    "lat": 51.5005,
+                    "lng": -0.121,
+                    "altitude": 40.0,
+                    "timestamp": "2026-04-02T08:05:00Z",
+                },
+            ],
+            terrain_tags=["forest"],
+        )
+
+    def _sample_planned_hike(self):
+        return EditorHikeCreate(
+            title="Planned Route",
+            description="A planned route.",
+            difficulty=2,
+            terrain_tags=["forest"],
+            estimated_duration_minutes=45,
+            distance_km=3.4,
+            elevation_gain_m=110.0,
+            path=[
+                {
+                    "lat": 51.5,
+                    "lng": -0.12,
+                    "altitude": 25.0,
+                    "timestamp": "2026-04-02T08:00:00Z",
+                }
+            ],
+        )
+
+    def test_create_and_get_hike_for_owner(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+        hike_id = created["hike_id"]
+
+        fetched = self.run_async(get_hike(hike_id, self.user))
+
+        self.assertEqual(fetched.title, "Morning Loop")
+        self.assertEqual(fetched.terrain_tags, ["forest"])
+
+    def test_get_hike_blocks_non_owner(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+
+        with self.assertRaises(HTTPException) as exc:
+            self.run_async(get_hike(created["hike_id"], self.other_user))
+
+        self.assertEqual(exc.exception.status_code, 404)
+
+    def test_update_hike_recalculates_metrics(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+        update = HikeUpdate(
+            path=[
+                {
+                    "lat": 51.501,
+                    "lng": -0.122,
+                    "altitude": 55.0,
+                    "timestamp": "2026-04-02T08:10:00Z",
+                }
+            ]
+        )
+
+        result = self.run_async(update_hike(created["hike_id"], update, self.user))
+        fetched = self.run_async(get_hike(created["hike_id"], self.user))
+
+        self.assertEqual(result["status"], "updated")
+        self.assertGreater(fetched.distance_km, 0.0)
+        self.assertGreater(fetched.elevation_gain_m, 0.0)
+        self.assertEqual(len(fetched.path), 3)
+
+    def test_share_flow_and_public_lookup(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+
+        share_payload = self.run_async(enable_sharing(created["hike_id"], self.user))
+        shared = self.run_async(get_shared_hike(share_payload["share_id"]))
+
+        self.assertTrue(share_payload["share_url"].endswith(share_payload["share_id"]))
+        self.assertEqual(shared.title, "Morning Loop")
+        self.assertTrue(shared.is_live)
+
+    def test_user_planned_delete_requires_owner(self):
+        created = self.run_async(create_user_planned_hike(self._sample_planned_hike(), self.user))
+        planned_id = created.id
+
+        with self.assertRaises(HTTPException) as exc:
+            self.run_async(delete_user_planned_hike(planned_id, self.other_user))
+
+        self.assertEqual(exc.exception.status_code, 404)
+
+        deleted = self.run_async(delete_user_planned_hike(planned_id, self.user))
+        self.assertEqual(deleted["status"], "success")
+
+    def test_activity_feed_returns_owner_hikes_only(self):
+        self.run_async(create_hike(self._sample_hike(), self.user))
+        self.run_async(create_hike(self._sample_hike(), self.other_user))
+
+        activity = self.run_async(get_activity_feed(self.user))
+
+        self.assertEqual(activity.total_hikes, 1)
+        self.assertEqual(len(activity.items), 1)
+        self.assertEqual(activity.items[0].title, "Morning Loop")
+
+    def test_invalid_hike_id_returns_400(self):
+        with self.assertRaises(HTTPException) as exc:
+            self.run_async(get_hike("not-an-object-id", self.user))
+
+        self.assertEqual(exc.exception.status_code, 400)
+        self.assertEqual(exc.exception.detail, "Invalid hike id")
+
+    def test_invalid_planned_hike_id_returns_400(self):
+        with self.assertRaises(HTTPException) as exc:
+            self.run_async(delete_user_planned_hike("bad-planned-id", self.user))
+
+        self.assertEqual(exc.exception.status_code, 400)
+        self.assertEqual(exc.exception.detail, "Invalid planned hike id")
+
+
+if __name__ == "__main__":
+    unittest.main()

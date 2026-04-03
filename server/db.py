@@ -10,9 +10,9 @@ MONGODB_URI = os.getenv("MONGODB_URI")
 # Debug: Print connection status (safe)
 if MONGODB_URI:
     safe_uri = MONGODB_URI.split("@")[-1]  # Hide credentials
-    print(f"📦 Connecting to Cloud DB: ...@{safe_uri}")
+    print(f"[DB] Connecting to Cloud DB: ...@{safe_uri}")
 else:
-    print("⚠️ WARNING: MONGODB_URI not found in environment! Falling back to localhost.")
+    print("[DB] WARNING: MONGODB_URI not found in environment! Falling back to localhost.")
 
 if not MONGODB_URI:
     # Attempt to load from parent directory as fallback

@@ -1,11 +1,17 @@
-import jwt
 from datetime import datetime, timedelta, timezone
-from core.config import JWT_SECRET, JWT_ALGORITHM
-from fastapi import HTTPException, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+import jwt
+from bson import ObjectId
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from core.config import JWT_ALGORITHM, JWT_SECRET
+from db import db
+from services.permissions import ensure_editor_access
 
 # Security scheme for Swagger UI
-bearer_scheme = HTTPBearer()
+bearer_scheme = HTTPBearer(auto_error=False)
+
 
 def create_jwt(user_id: str, email: str, hours_valid: int = 18):
     """
@@ -16,12 +22,13 @@ def create_jwt(user_id: str, email: str, hours_valid: int = 18):
         {
             "user_id": user_id,
             "email": email,
-            "exp": int(expiration.timestamp())
+            "exp": int(expiration.timestamp()),
         },
         JWT_SECRET,
-        algorithm=JWT_ALGORITHM
+        algorithm=JWT_ALGORITHM,
     )
     return token, expiration
+
 
 def decode_jwt(token: str):
     """
@@ -30,11 +37,15 @@ def decode_jwt(token: str):
     """
     return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
 
+
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
     """
     Dependency to get current user from JWT token.
     Works with Swagger UI Authorization lock.
     """
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Missing authorization header")
+
     token = credentials.credentials
     try:
         payload = decode_jwt(token)
@@ -43,3 +54,26 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(b
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+
+async def get_current_user_record(current_user=Depends(get_current_user)):
+    """
+    Resolve the authenticated user's full database record.
+    """
+    try:
+        user_doc = await db.users.find_one({"_id": ObjectId(current_user["user_id"])})
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid authenticated user") from exc
+
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="Authenticated user not found")
+
+    user_doc["id"] = str(user_doc["_id"])
+    return user_doc
+
+
+async def require_editor_user(current_user=Depends(get_current_user_record)):
+    """
+    Require an authenticated user with editor/admin privileges.
+    """
+    return ensure_editor_access(current_user)

@@ -1,0 +1,49 @@
+import importlib.util
+import sys
+import types
+import unittest
+
+import pydantic.networks as pydantic_networks
+
+
+def _install_email_validator_stub():
+    module = types.ModuleType("email_validator")
+
+    class EmailNotValidError(ValueError):
+        pass
+
+    class ValidatedEmail:
+        def __init__(self, email: str):
+            self.normalized = email
+            self.local_part = email.split("@", 1)[0]
+
+    def validate_email(email: str, check_deliverability: bool = False):
+        if "@" not in email:
+            raise EmailNotValidError("invalid email")
+        return ValidatedEmail(email.strip())
+
+    module.EmailNotValidError = EmailNotValidError
+    module.validate_email = validate_email
+    sys.modules["email_validator"] = module
+    pydantic_networks.version = lambda _: "2.0.0"
+
+
+_install_email_validator_stub()
+
+HTTPX_AVAILABLE = importlib.util.find_spec("httpx") is not None
+
+if HTTPX_AVAILABLE:
+    from fastapi.testclient import TestClient
+
+    from app import app
+
+
+@unittest.skipUnless(HTTPX_AVAILABLE, "httpx is not installed in the local server environment")
+class HttpApiTests(unittest.TestCase):
+    def test_healthz_returns_ok(self):
+        client = TestClient(app)
+        response = client.get("/healthz")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], "ok")
+        self.assertIn("version", payload)

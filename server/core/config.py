@@ -10,6 +10,24 @@ def _parse_csv_env(name: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_int_env(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return int(value.strip())
+
+
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+IS_PRODUCTION = APP_ENV == "production"
+APP_VERSION = os.getenv("APP_VERSION", "v1.1")
+
 # MongoDB
 MONGODB_URI = os.getenv("MONGODB_URI")
 if not MONGODB_URI:
@@ -31,6 +49,30 @@ GOOGLE_CLIENT_IDS = list(
 )
 if not GOOGLE_CLIENT_IDS:
     print("WARNING: No Google client IDs configured. Google auth will fail.")
+
+DEV_EDITOR_EMAILS = _parse_csv_env("DEV_EDITOR_EMAILS") or ["tester@pathify.com"]
+DEV_AUTH_ENABLED = _parse_bool_env("DEV_AUTH_ENABLED", default=not IS_PRODUCTION)
+API_DOCS_ENABLED = _parse_bool_env("API_DOCS_ENABLED", default=not IS_PRODUCTION)
+AUTH_RATE_LIMIT_ATTEMPTS = _parse_int_env("AUTH_RATE_LIMIT_ATTEMPTS", 10)
+AUTH_RATE_LIMIT_WINDOW_SECONDS = _parse_int_env("AUTH_RATE_LIMIT_WINDOW_SECONDS", 60)
+EDITOR_WRITE_RATE_LIMIT_ATTEMPTS = _parse_int_env("EDITOR_WRITE_RATE_LIMIT_ATTEMPTS", 20)
+EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS = _parse_int_env("EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS", 300)
+
+# CORS
+CORS_ALLOWED_ORIGINS = _parse_csv_env("CORS_ALLOWED_ORIGINS")
+if not CORS_ALLOWED_ORIGINS and not IS_PRODUCTION:
+    CORS_ALLOWED_ORIGINS = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:8081",
+        "http://127.0.0.1:8081",
+        "http://localhost:19006",
+        "http://127.0.0.1:19006",
+    ]
+
+ALLOWED_HOSTS = _parse_csv_env("ALLOWED_HOSTS")
+if not ALLOWED_HOSTS:
+    ALLOWED_HOSTS = ["*"] if not IS_PRODUCTION else []
 
 # JWT
 JWT_SECRET = os.getenv("JWT_SECRET")
