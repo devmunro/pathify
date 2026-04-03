@@ -1,108 +1,122 @@
-from fastapi import APIRouter, HTTPException
-from google.oauth2 import id_token
-from google.auth.transport import requests
-from schemas.auth import GoogleLoginSchema
-from schemas.user import UserOut
-from db import db
-from utils.jwt_utils import create_jwt
 from datetime import datetime, timezone
-from core.config import GOOGLE_CLIENT_IDS
-from bson import ObjectId
+
+from fastapi import APIRouter, HTTPException, Request
+
+from core.config import AUTH_RATE_LIMIT_ATTEMPTS, AUTH_RATE_LIMIT_WINDOW_SECONDS
+from db import db
+from schemas.auth import GoogleLoginSchema
+from services.auth_service import (
+    build_user_response,
+    ensure_dev_auth_enabled,
+    resolve_role,
+    verify_google_id_token,
+)
+from services.observability import get_logger, log_audit_event, log_route_exception
+from services.rate_limit import rate_limiter, resolve_request_identity
+from utils.jwt_utils import create_jwt
 
 router = APIRouter()
-print("Auth router loaded")
+logger = get_logger(__name__)
+logger.info("auth_router_loaded")
 
-
-def _verify_google_id_token(token: str) -> dict:
-    idinfo = id_token.verify_oauth2_token(token, requests.Request())
-    audience = idinfo.get("aud")
-
-    if audience not in GOOGLE_CLIENT_IDS:
-        raise ValueError(f"Unexpected Google token audience: {audience}")
-
-    return idinfo
 
 @router.post("/login/dev", response_model=dict)
-async def dev_login(data: dict):
+async def dev_login(data: dict, request: Request = None):
     """
     Developer bypass login for testing.
     """
     try:
+        ensure_dev_auth_enabled()
         email = data.get("email", "tester@pathify.com")
-        print(f"[AUTH] Dev Login Attempt for: {email}")
-        
+        requester = resolve_request_identity(request, fallback=email)
+        rate_limiter.enforce(
+            "auth.dev_login",
+            f"{requester}:{email.lower()}",
+            AUTH_RATE_LIMIT_ATTEMPTS,
+            AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        )
+        logger.info("auth.dev_login_attempt email=%s", email)
+
         now_utc = datetime.now(timezone.utc)
-        
-        # Unified User Logic: Find or Create
         existing_user = await db.users.find_one({"email": email})
-        
+
         if not existing_user:
             user_data = {
                 "email": email,
                 "name": "Dev User",
                 "provider": "dev",
+                "role": resolve_role(email, "dev"),
                 "units": "metric",
                 "bio": "Developer mode active.",
                 "created_at": now_utc,
                 "last_login": now_utc,
-                "is_active": True
+                "is_active": True,
             }
             result = await db.users.insert_one(user_data)
-            user_id = result.inserted_id
-            user_doc = await db.users.find_one({"_id": user_id})
+            user_doc = await db.users.find_one({"_id": result.inserted_id})
         else:
+            resolved_role = resolve_role(email, "dev", existing_user.get("role"))
             await db.users.update_one(
                 {"_id": existing_user["_id"]},
-                {"$set": {"last_login": now_utc}}
+                {"$set": {"last_login": now_utc, "role": resolved_role}},
             )
+            existing_user["role"] = resolved_role
+            existing_user["last_login"] = now_utc
             user_doc = existing_user
 
         token, _ = create_jwt(str(user_doc["_id"]), email)
+        log_audit_event(
+            logger,
+            "auth.dev_login",
+            outcome="success",
+            actor_id=str(user_doc["_id"]),
+            actor_email=email,
+            metadata={"provider": "dev"},
+        )
         return {
             "access_token": token,
-            "user": UserOut(
-                id=str(user_doc["_id"]),
-                email=user_doc["email"],
-                name=user_doc.get("name", "User"),
-                profile_picture=user_doc.get("profile_picture"),
-                bio=user_doc.get("bio"),
-                location=user_doc.get("location"),
-                units=user_doc.get("units", "metric"),
-                created_at=user_doc["created_at"],
-                last_login=now_utc,
-                provider=user_doc.get("provider", "dev")
-            )
+            "user": build_user_response(user_doc, last_login=now_utc, fallback_provider="dev"),
         }
-    except Exception as e:
-        import traceback
-        print(f"❌ ERROR in dev_login: {e}")
-        traceback.print_exc()
-        raise HTTPException(
-            status_code=500, 
-            detail=f"Internal Server Error: {str(e)}"
-        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "auth.dev_login", exc)
+        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(exc)}")
+
 
 @router.post("/login/google", response_model=dict)
-async def google_login(data: GoogleLoginSchema):
+async def google_login(data: GoogleLoginSchema, request: Request = None):
     """
     Log in or register a user with Google OAuth.
     """
     try:
+        requester = resolve_request_identity(request, fallback="google-login")
+        rate_limiter.enforce(
+            "auth.google_login",
+            requester,
+            AUTH_RATE_LIMIT_ATTEMPTS,
+            AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        )
         try:
-            idinfo = _verify_google_id_token(data.id_token)
+            idinfo = verify_google_id_token(data.id_token)
             email = idinfo["email"]
             name = idinfo.get("name", "Google User")
             google_id = idinfo["sub"]
-            profile_picture = idinfo.get("picture", None)
+            profile_picture = idinfo.get("picture")
         except ValueError as exc:
-            print(f"[AUTH] Invalid Google token: {exc}")
+            logger.warning("auth.invalid_google_token error=%s", exc)
+            log_audit_event(
+                logger,
+                "auth.google_login",
+                outcome="failed_invalid_token",
+                actor_email="unknown",
+                metadata={"requester": requester},
+            )
             raise HTTPException(status_code=400, detail="Invalid Google token")
 
         now_utc = datetime.now(timezone.utc)
-
-        # Check for existing user by email (Unified Auth)
         existing_user = await db.users.find_one({"email": email})
-        
+
         if not existing_user:
             user_data = {
                 "google_id": google_id,
@@ -110,51 +124,39 @@ async def google_login(data: GoogleLoginSchema):
                 "name": name,
                 "profile_picture": profile_picture,
                 "provider": "google",
+                "role": "user",
                 "units": "metric",
                 "created_at": now_utc,
                 "last_login": now_utc,
-                "is_active": True
+                "is_active": True,
             }
             result = await db.users.insert_one(user_data)
             user_id = result.inserted_id
         else:
             update_fields = {"last_login": now_utc}
-            # Update google_id if wasn't set before (link account)
             if not existing_user.get("google_id"):
                 update_fields["google_id"] = google_id
                 update_fields["provider"] = "google"
-                
-            await db.users.update_one(
-                {"_id": existing_user["_id"]},
-                {"$set": update_fields}
-            )
+
+            await db.users.update_one({"_id": existing_user["_id"]}, {"$set": update_fields})
             user_id = existing_user["_id"]
 
         user_doc = await db.users.find_one({"_id": user_id})
         token, _ = create_jwt(str(user_doc["_id"]), email)
-
+        log_audit_event(
+            logger,
+            "auth.google_login",
+            outcome="success",
+            actor_id=str(user_doc["_id"]),
+            actor_email=email,
+            metadata={"provider": "google"},
+        )
         return {
             "access_token": token,
-            "user": UserOut(
-                id=str(user_doc["_id"]),
-                email=user_doc["email"],
-                name=user_doc["name"],
-                profile_picture=user_doc.get("profile_picture"),
-                bio=user_doc.get("bio"),
-                location=user_doc.get("location"),
-                units=user_doc.get("units", "metric"),
-                created_at=user_doc["created_at"],
-                last_login=now_utc,
-                provider=user_doc.get("provider", "google")
-            )
+            "user": build_user_response(user_doc, last_login=now_utc, fallback_provider="google"),
         }
-    except Exception as e:
-        import traceback
-        if not isinstance(e, HTTPException):
-            print(f"❌ ERROR in google_login: {e}")
-            traceback.print_exc()
-            raise HTTPException(
-                status_code=500, 
-                detail=f"Internal Server Error: {str(e)}"
-            )
-        raise e
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "auth.google_login", exc)
+        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(exc)}")

@@ -1,11 +1,19 @@
-from fastapi import APIRouter, HTTPException
-from db import db
-from schemas.editor_hike import EditorHikeOut, EditorHikeCreate
-from typing import List
-from pydantic import ValidationError
 from datetime import datetime, timezone
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
+
+from core.config import EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
+from db import db
+from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
+from services.observability import get_logger, log_audit_event, log_route_exception
+from services.rate_limit import rate_limiter, resolve_request_identity
+from utils.jwt_utils import require_editor_user
 
 router = APIRouter()
+logger = get_logger(__name__)
+
 
 @router.get("/featured", response_model=List[EditorHikeOut])
 async def get_featured_hikes():
@@ -13,72 +21,84 @@ async def get_featured_hikes():
     Returns curated Editor Hikes. Skips invalid documents to prevent 500s.
     """
     try:
-        hikes_cursor = db.editor_routes.find()
-        hikes = await hikes_cursor.to_list(length=20)
-        
+        hikes = await db.editor_routes.find().to_list(length=20)
         results = []
-        for h in hikes:
+        for hike_doc in hikes:
             try:
-                h["id"] = str(h["_id"])
-                # Pydantic validation check
-                results.append(EditorHikeOut(**h))
-            except ValidationError as ve:
-                print(f"⚠️ Skipping invalid hike {h.get('_id')}: {ve}")
-                continue
+                hike_doc["id"] = str(hike_doc["_id"])
+                results.append(EditorHikeOut(**hike_doc))
+            except ValidationError as exc:
+                logger.warning("editor.invalid_featured_hike hike_id=%s error=%s", hike_doc.get("_id"), exc)
         return results
-    except Exception as e:
-        print(f"❌ ERROR in /featured: {e}")
+    except Exception as exc:
+        log_route_exception(logger, "editor.featured", exc)
         raise HTTPException(status_code=500, detail="Internal server error")
+
 
 @router.get("/nearby", response_model=List[EditorHikeOut])
 async def get_nearby_editor_hikes(lat: float, lng: float, radius_km: float = 100.0):
     """
-    Finds curated editor hikes using GeoJSON. 
+    Finds curated editor hikes using GeoJSON.
     Requires a '2dsphere' index on 'start_location'.
     """
     try:
         query = {
             "start_location": {
                 "$nearSphere": {
-                    "$geometry": {
-                        "type": "Point",
-                        "coordinates": [float(lng), float(lat)]
-                    },
-                    "$maxDistance": float(radius_km) * 1000
+                    "$geometry": {"type": "Point", "coordinates": [float(lng), float(lat)]},
+                    "$maxDistance": float(radius_km) * 1000,
                 }
             }
         }
-        
-        hikes_cursor = db.editor_routes.find(query)
-        hikes = await hikes_cursor.to_list(length=20)
-        
+        hikes = await db.editor_routes.find(query).to_list(length=20)
         results = []
-        for h in hikes:
+        for hike_doc in hikes:
             try:
-                h["id"] = str(h["_id"])
-                results.append(EditorHikeOut(**h))
-            except ValidationError as ve:
-                print(f"⚠️ Skipping invalid hike {h.get('_id')}: {ve}")
-                continue
+                hike_doc["id"] = str(hike_doc["_id"])
+                results.append(EditorHikeOut(**hike_doc))
+            except ValidationError as exc:
+                logger.warning("editor.invalid_nearby_hike hike_id=%s error=%s", hike_doc.get("_id"), exc)
         return results
-    except Exception as e:
-        print(f"❌ ERROR in /nearby: {e}")
-        # If index is missing or query fails, return empty list instead of 500
-        return []
+    except Exception as exc:
+        log_route_exception(logger, "editor.nearby", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
 
 @router.post("/hikes", response_model=EditorHikeOut)
-async def create_editor_hike(hike_in: EditorHikeCreate):
+async def create_editor_hike(
+    hike_in: EditorHikeCreate,
+    current_user=Depends(require_editor_user),
+    request: Request = None,
+):
     """
-    Saves a user-planned hike to the editor collection.
+    Saves a curated hike to the editor collection.
     """
     try:
+        requester = resolve_request_identity(request, fallback=current_user["id"])
+        rate_limiter.enforce(
+            "editor.create_hike",
+            f"{requester}:{current_user['id']}",
+            EDITOR_WRITE_RATE_LIMIT_ATTEMPTS,
+            EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS,
+        )
         hike_dict = hike_in.model_dump()
         hike_dict["created_at"] = datetime.now(timezone.utc)
-        
+        hike_dict["author_user_id"] = current_user["id"]
+
         result = await db.editor_routes.insert_one(hike_dict)
         hike_dict["id"] = str(result.inserted_id)
-        
+        log_audit_event(
+            logger,
+            "editor.create_hike",
+            outcome="success",
+            actor_id=current_user["id"],
+            actor_email=current_user.get("email"),
+            target=str(result.inserted_id),
+            metadata={"title": hike_dict.get("title")},
+        )
         return EditorHikeOut(**hike_dict)
-    except Exception as e:
-        print(f"❌ ERROR in POST /hikes: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "editor.create_hike", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
