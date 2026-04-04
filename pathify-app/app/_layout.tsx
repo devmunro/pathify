@@ -13,6 +13,7 @@ import {
   WorkSans_600SemiBold 
 } from "@expo-google-fonts/work-sans";
 import { ToastProvider } from "../components/ToastProvider";
+import { AuthProvider } from "../context/AuthContext";
 import { HikeProvider } from "../context/HikeContext";
 import { OfflineBanner } from "../components/OfflineBanner";
 
@@ -40,12 +41,14 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
-      <HikeProvider>
-        <ToastProvider>
-          <OfflineBanner />
-          <Slot />
-        </ToastProvider>
-      </HikeProvider>
+      <AuthProvider>
+        <HikeProvider>
+          <ToastProvider>
+            <OfflineBanner />
+            <Slot />
+          </ToastProvider>
+        </HikeProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

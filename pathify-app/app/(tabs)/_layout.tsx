@@ -1,11 +1,21 @@
 import React from "react";
-import { Tabs } from "expo-router";
+import { Redirect, Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { View, StyleSheet, Alert } from "react-native";
+import { useAuth } from "../../context/AuthContext";
 import { useHike } from "../../context/HikeContext";
 
 export default function TabsLayout() {
+  const { isAuthenticated, isHydrating } = useAuth();
   const { isRecording, isLocked } = useHike();
+
+  if (isHydrating) {
+    return null;
+  }
+
+  if (!isAuthenticated) {
+    return <Redirect href="/auth/signin" />;
+  }
 
   const handleTabPress = (e: any) => {
     if (isLocked) {

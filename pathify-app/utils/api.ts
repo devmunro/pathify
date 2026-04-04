@@ -1,5 +1,21 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { syncManager } from "./syncManager";
+import {
+  clearStoredSession,
+  getStoredToken,
+  persistSession,
+  persistUser,
+} from "./authStorage";
+import type {
+  ActivityFeed,
+  ActivityItem,
+  HikeSummary,
+  QueuedMutationResult,
+  RoutePoint,
+  StoredUser,
+  UserProfile,
+} from "@/types/domain";
+import type { SyncRequestBody } from "./syncManager";
 
 /**
  * Custom error class for Pathify API errors.
@@ -8,22 +24,34 @@ export class PathifyError extends Error {
   constructor(
     public message: string,
     public status?: number,
-    public type: "NETWORK" | "AUTH" | "SERVER" | "UNKNOWN" = "UNKNOWN"
+    public type: "NETWORK" | "AUTH" | "SERVER" | "CONFIG" | "UNKNOWN" = "UNKNOWN"
   ) {
     super(message);
     this.name = "PathifyError";
   }
 }
 
-const API_BASE = process.env.EXPO_PUBLIC_API_URL || "http://10.0.2.2:8000";
+const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || (__DEV__ ? "http://10.0.2.2:8000" : "");
 console.log(`[API] Initialized with BASE_URL: ${API_BASE}`);
 
+const getApiBase = () => {
+  if (!API_BASE) {
+    throw new PathifyError(
+      "The app is missing a production API URL. Please rebuild with a valid backend configuration.",
+      0,
+      "CONFIG"
+    );
+  }
+
+  return API_BASE;
+};
+
 /**
- * Retrieves authentication headers from AsyncStorage.
+ * Retrieves authentication headers from secure storage.
  * @returns Headers object with Content-Type and Authorization token if available.
  */
 const getHeaders = async () => {
-  const token = await AsyncStorage.getItem("user_token");
+  const token = await getStoredToken();
   return {
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -33,7 +61,7 @@ const getHeaders = async () => {
 const CACHE_PREFIX = "pathify_cache_";
 const CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours
 
-const getCachedData = async (endpoint: string) => {
+const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
   try {
     const cached = await AsyncStorage.getItem(`${CACHE_PREFIX}${endpoint}`);
     if (!cached) return null;
@@ -42,13 +70,13 @@ const getCachedData = async (endpoint: string) => {
       // Stale but maybe better than nothing if truly offline
       console.log(`[API] Cache stale for ${endpoint}`);
     }
-    return data;
+    return data as T;
   } catch (e) {
     return null;
   }
 };
 
-const setCachedData = async (endpoint: string, data: any) => {
+const setCachedData = async <T>(endpoint: string, data: T) => {
   try {
     await AsyncStorage.setItem(
       `${CACHE_PREFIX}${endpoint}`,
@@ -65,8 +93,8 @@ const setCachedData = async (endpoint: string, data: any) => {
  */
 export const api = {
   auth: {
-    loginWithGoogle: async (id_token: string) => {
-      const url = `${API_BASE}/auth/login/google`;
+    loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
+      const url = `${getApiBase()}/auth/login/google`;
       console.log(`[API] LOGIN GOOGLE: ${url}`);
       try {
         const response = await fetch(url, {
@@ -81,8 +109,7 @@ export const api = {
         }
         const data = await response.json();
         if (data?.access_token) {
-          await AsyncStorage.setItem("user_token", data.access_token);
-          await AsyncStorage.setItem("user_info", JSON.stringify(data.user));
+          await persistSession(data.access_token, data.user);
         }
         return data;
       } catch (err) {
@@ -94,8 +121,8 @@ export const api = {
      * Development login for testing purposes.
      * @param email User email to log in as.
      */
-    loginDev: async (email: string) => {
-      const url = `${API_BASE}/auth/login/dev`;
+    loginDev: async (email: string): Promise<{ access_token: string; user: StoredUser }> => {
+      const url = `${getApiBase()}/auth/login/dev`;
       console.log(`[API] LOGIN DEV: ${url} for ${email}`);
       try {
         const response = await fetch(url, {
@@ -110,8 +137,7 @@ export const api = {
         }
         const data = await response.json();
         if (data?.access_token) {
-          await AsyncStorage.setItem("user_token", data.access_token);
-          await AsyncStorage.setItem("user_info", JSON.stringify(data.user));
+          await persistSession(data.access_token, data.user);
         }
         return data;
       } catch (err) {
@@ -122,8 +148,12 @@ export const api = {
     },
     logout: async () => {
       console.log("[API] LOGOUT");
-      await AsyncStorage.removeItem("user_token");
-      await AsyncStorage.removeItem("user_info");
+      await clearStoredSession();
+    },
+    validateSession: async (): Promise<UserProfile> => {
+      const user = await api.users.me();
+      await persistUser(user);
+      return user;
     },
   },
 
@@ -131,8 +161,8 @@ export const api = {
   /**
    * Generic GET request.
    */
-  get: async (endpoint: string) => {
-    const url = `${API_BASE}${endpoint}`;
+  get: async <T>(endpoint: string): Promise<{ data: T; fromCache: boolean }> => {
+    const url = `${getApiBase()}${endpoint}`;
     console.log(`[API] GET: ${url}`);
     const headers = await getHeaders();
     
@@ -145,14 +175,15 @@ export const api = {
 
       if (!response.ok) {
         const text = await response.text();
-        throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, "SERVER");
+        const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
+        throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, errorType);
       }
-      const data = await response.json();
+      const data = (await response.json()) as T;
       await setCachedData(endpoint, data);
       return { data, fromCache: false };
     } catch (err) {
       clearTimeout(timeoutId);
-      const cached = await getCachedData(endpoint);
+      const cached = await getCachedData<T>(endpoint);
       if (cached) {
         return { data: cached, fromCache: true };
       }
@@ -166,8 +197,8 @@ export const api = {
    * Generic POST request.
    * @param skipQueue If true, will not queue for offline sync on failure.
    */
-  post: async (endpoint: string, body: any, skipQueue: boolean = false) => {
-    const url = `${API_BASE}${endpoint}`;
+  post: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+    const url = `${getApiBase()}${endpoint}`;
     console.log(`[API] POST: ${url}`);
     const headers = await getHeaders();
     try {
@@ -181,9 +212,9 @@ export const api = {
         console.error(`[API] POST ${endpoint} Error ${response.status}: ${text}`);
         throw new PathifyError(`Failed to post to ${endpoint}`, response.status, "SERVER");
       }
-      return response.json();
+      return (await response.json()) as T;
     } catch (err) {
-      if (!skipQueue && (err instanceof PathifyError && err.type === "NETWORK" || !(err instanceof PathifyError))) {
+      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "POST", body);
         console.warn(`[API] POST to ${endpoint} failed, queued for later.`);
         return { queued: true };
@@ -198,8 +229,8 @@ export const api = {
    * Generic PATCH request.
    * @param skipQueue If true, will not queue for offline sync on failure.
    */
-  patch: async (endpoint: string, body: any, skipQueue: boolean = false) => {
-    const url = `${API_BASE}${endpoint}`;
+  patch: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+    const url = `${getApiBase()}${endpoint}`;
     console.log(`[API] PATCH: ${url}`);
     const headers = await getHeaders();
     try {
@@ -211,11 +242,12 @@ export const api = {
       if (!response.ok) {
         const text = await response.text();
         console.error(`[API] PATCH ${endpoint} Error ${response.status}: ${text}`);
-        throw new PathifyError(`Failed to patch ${endpoint}`, response.status, "SERVER");
+        const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
+        throw new PathifyError(`Failed to patch ${endpoint}`, response.status, errorType);
       }
-      return response.json();
+      return (await response.json()) as T;
     } catch (err) {
-      if (!skipQueue && (err instanceof PathifyError && err.type === "NETWORK" || !(err instanceof PathifyError))) {
+      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "PATCH", body);
         console.warn(`[API] PATCH to ${endpoint} failed, queued for later.`);
         return { queued: true };
@@ -227,11 +259,44 @@ export const api = {
   },
 
   /**
+   * Generic PUT request.
+   * @param skipQueue If true, will not queue for offline sync on failure.
+   */
+  put: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+    const url = `${getApiBase()}${endpoint}`;
+    console.log(`[API] PUT: ${url}`);
+    const headers = await getHeaders();
+    try {
+      const response = await fetch(url, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        console.error(`[API] PUT ${endpoint} Error ${response.status}: ${text}`);
+        const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
+        throw new PathifyError(`Failed to update ${endpoint}`, response.status, errorType);
+      }
+      return (await response.json()) as T;
+    } catch (err) {
+      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
+        await syncManager.queueRequest(endpoint, "PUT", body);
+        console.warn(`[API] PUT to ${endpoint} failed, queued for later.`);
+        return { queued: true };
+      }
+      if (err instanceof PathifyError) throw err;
+      console.error(`[API] PUT ${endpoint} Network Error:`, err);
+      throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
+    }
+  },
+
+  /**
    * Generic DELETE request.
    * @param skipQueue If true, will not queue for offline sync on failure.
    */
-  delete: async (endpoint: string, skipQueue: boolean = false) => {
-    const url = `${API_BASE}${endpoint}`;
+  delete: async <T>(endpoint: string, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+    const url = `${getApiBase()}${endpoint}`;
     const headers = await getHeaders();
     console.log(`[API] DELETE: ${url}`);
     try {
@@ -244,9 +309,9 @@ export const api = {
         console.error(`[API] DELETE ${endpoint} Error ${response.status}: ${text}`);
         throw new PathifyError(`Failed to delete from ${endpoint}`, response.status, "SERVER");
       }
-      return response.json();
+      return (await response.json()) as T;
     } catch (err) {
-      if (!skipQueue && (err instanceof PathifyError && err.type === "NETWORK" || !(err instanceof PathifyError))) {
+      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "DELETE", {});
         console.warn(`[API] DELETE to ${endpoint} failed, queued for later.`);
         return { queued: true };
@@ -263,7 +328,7 @@ export const api = {
      */
     getAll: async () => {
       console.log("[API] HIKES.GET_ALL");
-      const { data } = await api.get("/hike/hikes");
+      const { data } = await api.get<HikeSummary[]>("/hike/hikes");
       return data;
     },
     /**
@@ -271,16 +336,16 @@ export const api = {
      */
     get: async (hikeId: string) => {
       console.log(`[API] HIKES.GET: ${hikeId}`);
-      const { data } = await api.get(`/hike/detail/${hikeId}`);
+      const { data } = await api.get<HikeSummary>(`/hike/detail/${hikeId}`);
       return data;
     },
     /**
      * Create a new recorded hike.
      */
-    create: async (hikeData: { 
+    create: async (hikeData: {
       title: string; 
       start_time: string; 
-      path: any[]; 
+      path: RoutePoint[];
       terrain_tags?: string[];
       description?: string;
       distance_km?: number;
@@ -288,41 +353,23 @@ export const api = {
       elevation_gain_m?: number;
       difficulty?: number;
       is_completed?: boolean;
-    }) => {
+    }): Promise<HikeSummary | QueuedMutationResult> => {
       console.log("[API] HIKES.CREATE");
-      return api.post("/hike/hikes", hikeData);
+      return api.post<HikeSummary>("/hike/hikes", hikeData);
     },
     /**
      * Update an existing hike's metadata or path.
      */
-    update: async (hikeId: string, updateData: { end_time?: string; path?: any[]; is_live?: boolean }) => {
-      const url = `${API_BASE}/hike/hikes/${hikeId}`;
-      console.log(`[API] HIKES.UPDATE: ${url}`);
-      const headers = await getHeaders();
-      try {
-        const response = await fetch(url, {
-          method: "PUT",
-          headers,
-          body: JSON.stringify(updateData),
-        });
-        if (!response.ok) {
-          const text = await response.text();
-          console.error(`[API] HIKES.UPDATE Error ${response.status}: ${text}`);
-          throw new PathifyError("Failed to update hike in cloud", response.status, "SERVER");
-        }
-        return response.json();
-      } catch (err) {
-        if (err instanceof PathifyError) throw err;
-        console.error(`[API] HIKES.UPDATE Network Error:`, err);
-        throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
-      }
+    update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[]; is_live?: boolean }): Promise<HikeSummary | QueuedMutationResult> => {
+      console.log(`[API] HIKES.UPDATE: /hike/hikes/${hikeId}`);
+      return api.put<HikeSummary>(`/hike/hikes/${hikeId}`, updateData);
     },
     /**
      * Fetch hikes planned by the current user.
      */
     getUserPlanned: async () => {
       console.log("[API] HIKES.GET_USER_PLANNED");
-      const { data } = await api.get("/hike/user-planned");
+      const { data } = await api.get<HikeSummary[]>("/hike/user-planned");
       return data;
     },
     /**
@@ -330,21 +377,27 @@ export const api = {
      */
     getActivity: async () => {
       console.log("[API] HIKES.GET_ACTIVITY");
-      const { data } = await api.get("/hike/activity");
+      const { data } = await api.get<ActivityFeed>("/hike/activity");
       const queue = await syncManager.getQueue();
       
       // Merge pending items for optimistic UI
       if (queue.length > 0) {
-        const pendingItems = queue.map(req => ({
+        const pendingItems: ActivityItem[] = queue.map(req => ({
           id: req.id,
-          title: req.body.title || "Pending...",
-          distance_km: req.body.distance_km || 0,
-          elevation_gain_m: req.body.elevation_gain_m || 0,
-          duration_minutes: req.body.duration_minutes || 0,
-          start_time: req.body.start_time || new Date(req.timestamp).toISOString(),
-          difficulty: req.body.difficulty || 3,
-          terrain_tags: req.body.terrain_tags || [],
-          is_pending: true
+          title: typeof req.body.title === "string" ? req.body.title : "Pending...",
+          path: [],
+          distance_km: typeof req.body.distance_km === "number" ? req.body.distance_km : 0,
+          elevation_gain_m: typeof req.body.elevation_gain_m === "number" ? req.body.elevation_gain_m : 0,
+          duration_minutes: typeof req.body.duration_minutes === "number" ? req.body.duration_minutes : 0,
+          start_time:
+            typeof req.body.start_time === "string"
+              ? req.body.start_time
+              : new Date(req.timestamp).toISOString(),
+          difficulty: typeof req.body.difficulty === "number" ? req.body.difficulty : 3,
+          terrain_tags: Array.isArray(req.body.terrain_tags)
+            ? req.body.terrain_tags.filter((tag): tag is string => typeof tag === "string")
+            : [],
+          is_pending: true,
         }));
         
         return {
@@ -360,16 +413,16 @@ export const api = {
     /**
      * Save a route planned on the map.
      */
-    savePlannedRoute: async (hikeData: any) => {
+    savePlannedRoute: async (hikeData: SyncRequestBody): Promise<HikeSummary | QueuedMutationResult> => {
       console.log("[API] HIKES.SAVE_PLANNED");
-      return api.post("/hike/user-planned", hikeData);
+      return api.post<HikeSummary>("/hike/user-planned", hikeData);
     },
     /**
      * Delete a planned route.
      */
-    deletePlannedRoute: async (hikeId: string) => {
+    deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean } | QueuedMutationResult> => {
       console.log(`[API] HIKES.DELETE_PLANNED: ${hikeId}`);
-      return api.delete(`/hike/user-planned/${hikeId}`);
+      return api.delete<{ deleted: boolean }>(`/hike/user-planned/${hikeId}`);
     },
   },
 
@@ -377,24 +430,24 @@ export const api = {
     /**
      * Fetch current user's profile.
      */
-    me: async () => {
+    me: async (): Promise<UserProfile> => {
       console.log("[API] USERS.ME");
-      const { data } = await api.get("/users/me");
+      const { data } = await api.get<UserProfile>("/users/me");
       return data;
     },
     /**
      * Toggle favorite status for a hike.
      */
-    fave: async (hikeId: string) => {
+    fave: async (hikeId: string): Promise<{ faves?: string[] } | QueuedMutationResult> => {
       console.log(`[API] USERS.FAVE: ${hikeId}`);
-      return api.post(`/users/fave/${hikeId}`, {});
+      return api.post<{ faves?: string[] }>(`/users/fave/${hikeId}`, {});
     },
     /**
      * Fetch user's favorite hikes.
      */
-    getFaves: async () => {
+    getFaves: async (): Promise<HikeSummary[]> => {
       console.log("[API] USERS.GET_FAVES");
-      const { data } = await api.get("/users/faves");
+      const { data } = await api.get<HikeSummary[]>("/users/faves");
       return data;
     },
   },
