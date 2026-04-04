@@ -35,6 +35,7 @@ import { useRoutePlanning } from "../../hooks/useRoutePlanning";
 // Utilities
 import { transformPath, formatTime, getDistance } from "../../utils/geo";
 import { THEME } from "@/constants/Theme";
+import { logger } from "@/utils/logger";
 
 // Initialize Mapbox
 const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
@@ -62,11 +63,13 @@ export default function MapScreen() {
   
   const [deviceHeading, setDeviceHeading] = useState(0);
   const [currentZoom, setCurrentZoom] = useState(18);
+  const [hasForegroundLocation, setHasForegroundLocation] = useState(false);
 
   useEffect(() => {
     let subscription: any;
     const startHeadingWatch = async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
+      setHasForegroundLocation(status === "granted");
       if (status !== 'granted') return;
       subscription = await Location.watchHeadingAsync((data) => {
         setDeviceHeading(data.magHeading);
@@ -118,6 +121,11 @@ export default function MapScreen() {
   const [isSaving, setIsSaving] = useState(false);
 
   const handleStartRecording = async () => {
+    const centered = await centerOnUser();
+    if (!centered) {
+      return;
+    }
+
     if (guidedRoute && guidedRoute.length > 0) {
       const loc = await Location.getCurrentPositionAsync({});
       const dist = getDistance(loc.coords.latitude, loc.coords.longitude, guidedRoute[0][1], guidedRoute[0][0]);
@@ -180,9 +188,21 @@ export default function MapScreen() {
 
   const centerOnUser = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    
-    // First, try to snap to last known position for immediate response
     try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      setHasForegroundLocation(status === "granted");
+      if (status !== "granted") {
+        showToast("Location permission is required to center the map and start recording.", "error");
+        return false;
+      }
+
+      const enabled = await Location.hasServicesEnabledAsync();
+      if (!enabled) {
+        showToast("Turn on location services to center the map and record hikes.", "error");
+        return false;
+      }
+
+    // First, try to snap to last known position for immediate response
       const lastLoc = await Location.getLastKnownPositionAsync({});
       if (lastLoc && cameraRef.current) {
         cameraRef.current.setCamera({ 
@@ -191,18 +211,21 @@ export default function MapScreen() {
         });
         setCurrentZoom(19);
       }
-    } catch (e) {
-      console.log("Could not get last known position", e);
-    }
 
     // Then, get fresh position and animate smoothly
-    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-    if (cameraRef.current) {
-      cameraRef.current.setCamera({ 
-        centerCoordinate: [loc.coords.longitude, loc.coords.latitude], 
-        animationDuration: 1000 
-      });
-      setCurrentZoom(20);
+      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      if (cameraRef.current) {
+        cameraRef.current.setCamera({ 
+          centerCoordinate: [loc.coords.longitude, loc.coords.latitude], 
+          animationDuration: 1000 
+        });
+        setCurrentZoom(20);
+      }
+      return true;
+    } catch (e) {
+      logger.warn("Could not center map on user", e);
+      showToast("Could not get your current GPS position yet. Try again in a moment.", "error");
+      return false;
     }
   };
 
@@ -283,7 +306,7 @@ export default function MapScreen() {
         )}
       </MapView>
 
-      <MapControls
+        <MapControls
         isRecording={isRecording}
         isPaused={isPaused}
         setIsPaused={setIsPaused}
@@ -325,7 +348,7 @@ export default function MapScreen() {
         elevationData={isRecording ? recordedRoute.map(p => p[2]) : elevationData}
         totalElevationGain={isRecording ? recordingElevationGain : planningElevationGain}
         MapboxStyles={Mapbox.StyleURL}
-      />
+        />
 
       <SaveHikeModal
         visible={showSaveModal}

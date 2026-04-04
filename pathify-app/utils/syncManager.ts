@@ -4,6 +4,7 @@ import { logger } from "./logger";
 import type { QueuedMutationResult } from "@/types/domain";
 
 const SYNC_QUEUE_KEY = "pathify_sync_queue";
+const queueListeners = new Set<(count: number) => void>();
 
 export type SyncRequestBody = Record<string, unknown>;
 
@@ -15,6 +16,12 @@ export interface PendingRequest {
   timestamp: number;
   lastError?: string;
 }
+
+const notifyQueueListeners = (count: number) => {
+  queueListeners.forEach((listener) => {
+    listener(count);
+  });
+};
 
 /**
  * Manages a queue of pending API requests to be synced when online.
@@ -35,6 +42,7 @@ export const syncManager = {
       };
       queue.push(newRequest);
       await AsyncStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(queue));
+      notifyQueueListeners(queue.length);
       logger.info("Queued offline mutation", { method, endpoint, requestId: newRequest.id });
     } catch (e) {
       logger.error("Failed to queue offline mutation", e);
@@ -59,6 +67,7 @@ export const syncManager = {
    */
   clearQueue: async () => {
     await AsyncStorage.removeItem(SYNC_QUEUE_KEY);
+    notifyQueueListeners(0);
   },
 
   /**
@@ -73,7 +82,10 @@ export const syncManager = {
     | undefined
   > => {
     const queue = await syncManager.getQueue();
-    if (queue.length === 0) return;
+    if (queue.length === 0) {
+      notifyQueueListeners(0);
+      return;
+    }
 
     logger.info("Processing sync queue", { queued: queue.length });
     const remaining: PendingRequest[] = [];
@@ -109,6 +121,7 @@ export const syncManager = {
     }
 
     await AsyncStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(remaining));
+    notifyQueueListeners(remaining.length);
     return {
       attempted: queue.length,
       synced: queue.length - remaining.length,
@@ -122,5 +135,12 @@ export const syncManager = {
   getQueueCount: async (): Promise<number> => {
     const queue = await syncManager.getQueue();
     return queue.length;
+  },
+
+  subscribe: (listener: (count: number) => void) => {
+    queueListeners.add(listener);
+    return () => {
+      queueListeners.delete(listener);
+    };
   }
 };

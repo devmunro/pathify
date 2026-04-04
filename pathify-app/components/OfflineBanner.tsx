@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, Text, StyleSheet, Animated, TouchableOpacity } from "react-native";
+import { View, Text, StyleSheet, Animated, TouchableOpacity, AppState } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "../constants/Theme";
 import { syncManager } from "../utils/syncManager";
@@ -19,10 +19,10 @@ export const OfflineBanner: React.FC = () => {
   const pathname = usePathname();
 
   useEffect(() => {
-    const checkStatus = async () => {
+    const checkStatus = async (nextCount?: number) => {
       const [isBackendReachable, count] = await Promise.all([
         checkBackendReachability(),
-        syncManager.getQueueCount(),
+        typeof nextCount === "number" ? Promise.resolve(nextCount) : syncManager.getQueueCount(),
       ]);
 
       const nextOffline = !isBackendReachable;
@@ -38,10 +38,18 @@ export const OfflineBanner: React.FC = () => {
     };
 
     void checkStatus();
-    const interval = setInterval(() => {
-      void checkStatus();
-    }, 30000);
-    return () => clearInterval(interval);
+    const unsubscribe = syncManager.subscribe((count) => {
+      void checkStatus(count);
+    });
+    const appStateSubscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") {
+        void checkStatus();
+      }
+    });
+    return () => {
+      unsubscribe();
+      appStateSubscription.remove();
+    };
   }, [fadeAnim]);
 
   // Hide banner on Auth screens - Must be after all hooks
@@ -71,7 +79,7 @@ export const OfflineBanner: React.FC = () => {
           color={THEME.on_primary} 
         />
         <Text style={styles.text}>
-          {isOffline ? "Working Offline" : `${pendingCount} ${pendingCount === 1 ? "hike" : "hikes"} pending sync`}
+          {isOffline ? "Working Offline" : `${pendingCount} ${pendingCount === 1 ? "item" : "items"} pending sync`}
         </Text>
         {!isOffline && <Ionicons name="chevron-forward" size={14} color={THEME.on_primary} style={{ marginLeft: "auto" }} />}
       </View>

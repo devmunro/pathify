@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { getDistance } from '../utils/geo';
 import { saveHikeDraft, loadHikeDraft, clearHikeDraft, HikeDraft } from '../utils/persistence';
 import { syncManager } from '../utils/syncManager';
+import { logger } from '../utils/logger';
 
 const LOCATION_TRACKING_TASK = 'hike-location-tracking';
 const LOCATION_UPDATE_EVENT = 'location-update';
@@ -14,7 +15,7 @@ const ALPHA = 0.8; // Reduced smoothing (higher responsiveness)
 // Define the background task outside the component
 TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
   if (error) {
-    console.error('[TaskManager] Task Error:', error);
+    logger.error("TaskManager location task error", error);
     return;
   }
   if (data) {
@@ -94,7 +95,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             });
           } catch (e) {
-            console.error('[HikeContext] Error resuming location updates:', e);
+            logger.error("Failed to resume location updates", e);
           }
         }
       }
@@ -204,7 +205,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
              }
            }
         } else {
-          console.log(`[HikeContext] Filtering vertical noise: ${vDiff.toFixed(1)}m jump`);
+          logger.debug("Filtered vertical noise while recording", { verticalJumpMeters: vDiff.toFixed(1) });
         }
 
         // Haptic Milestones for distance
@@ -263,6 +264,23 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     lastLocation.current = null;
     emaLocation.current = null;
     elevationHistory.current = [];
+
+    try {
+      const initialLocation = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.BestForNavigation,
+      });
+      const { longitude, latitude, altitude } = initialLocation.coords;
+      const initialAltitude = altitude || 0;
+      const timestamp = new Date().toISOString();
+
+      lastLocation.current = [longitude, latitude, initialAltitude];
+      emaLocation.current = [longitude, latitude, initialAltitude];
+      elevationHistory.current = [initialAltitude];
+      setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+      setLastUpdateTime(Date.now());
+    } catch (e) {
+      logger.warn("Could not seed initial recording location", e);
+    }
     
     await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
       accuracy: Location.Accuracy.BestForNavigation,
@@ -295,7 +313,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await Location.stopLocationUpdatesAsync(LOCATION_TRACKING_TASK);
     } catch (e) {
-      console.error('[HikeContext] Error stopping location updates:', e);
+      logger.error("Failed to stop location updates", e);
     }
     await clearHikeDraft();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
