@@ -8,6 +8,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "../../context/AuthContext";
 import { logger } from "../../utils/logger";
+import { checkBackendReachability } from "../../utils/reachability";
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -35,18 +36,8 @@ export default function SettingsScreen() {
   );
 
   const handleSync = async () => {
-    // 1. Check Connectivity first
-    let isOffline = false;
-    try {
-      const controller = new AbortController();
-      const id = setTimeout(() => controller.abort(), 3000);
-      await fetch("https://www.google.com", { method: 'HEAD', mode: 'no-cors', signal: controller.signal });
-      clearTimeout(id);
-    } catch (e) {
-      isOffline = true;
-    }
-
-    if (isOffline) {
+    const isReachable = await checkBackendReachability(true);
+    if (!isReachable) {
       showToast("Cannot sync while offline. Please connect to the internet.", "error");
       return;
     }

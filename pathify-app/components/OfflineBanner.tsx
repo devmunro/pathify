@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { View, Text, StyleSheet, Animated, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "../constants/Theme";
 import { syncManager } from "../utils/syncManager";
+import { checkBackendReachability } from "../utils/reachability";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter, usePathname } from "expo-router";
 
@@ -12,35 +13,23 @@ import { useRouter, usePathname } from "expo-router";
 export const OfflineBanner: React.FC = () => {
   const [pendingCount, setPendingCount] = useState(0);
   const [isOffline, setIsOffline] = useState(false);
-  const fadeAnim = new Animated.Value(0);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
 
-  const checkConnectivity = async () => {
-    try {
-      const controller = new AbortController();
-      const id = setTimeout(() => controller.abort(), 3000);
-      
-      await fetch("https://www.google.com", { 
-        method: 'HEAD', 
-        mode: 'no-cors',
-        signal: controller.signal 
-      });
-      clearTimeout(id);
-      setIsOffline(false);
-    } catch (e) {
-      setIsOffline(true);
-    }
-  };
-
   useEffect(() => {
     const checkStatus = async () => {
-      await checkConnectivity();
-      const count = await syncManager.getQueueCount();
+      const [isBackendReachable, count] = await Promise.all([
+        checkBackendReachability(),
+        syncManager.getQueueCount(),
+      ]);
+
+      const nextOffline = !isBackendReachable;
       setPendingCount(count);
-      
-      const shouldShow = count > 0 || isOffline;
+      setIsOffline(nextOffline);
+
+      const shouldShow = count > 0 || nextOffline;
       Animated.timing(fadeAnim, {
         toValue: shouldShow ? 1 : 0,
         duration: 500,
@@ -48,10 +37,12 @@ export const OfflineBanner: React.FC = () => {
       }).start();
     };
 
-    const interval = setInterval(checkStatus, 5000);
-    checkStatus();
+    void checkStatus();
+    const interval = setInterval(() => {
+      void checkStatus();
+    }, 30000);
     return () => clearInterval(interval);
-  }, [isOffline]);
+  }, [fadeAnim]);
 
   // Hide banner on Auth screens - Must be after all hooks
   if (pathname.startsWith("/auth")) {

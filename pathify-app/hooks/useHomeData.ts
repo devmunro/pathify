@@ -5,17 +5,18 @@ import { api, PathifyError } from "../utils/api";
 import { useToast } from "../components/ToastProvider";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { HikeSummary, UserCoordinates, UserProfile } from "@/types/domain";
+import { useAuth } from "@/context/AuthContext";
+import { logger } from "@/utils/logger";
 
 /**
  * Hook for managing and fetching data displayed on the Home screen.
  * Handles user profile, featured hikes, nearby hikes, and location permissions.
  */
 export function useHomeData() {
-  const [user, setUser] = useState<UserProfile | null>(null);
+  const { user: sessionUser } = useAuth();
+  const [user, setUser] = useState<UserProfile | null>((sessionUser as UserProfile | null) ?? null);
   const [featuredHike, setFeaturedHike] = useState<HikeSummary | null>(null);
   const [nearbyHikes, setNearbyHikes] = useState<HikeSummary[]>([]);
-  const lastFetchRef = useRef<number>(0);
-  const lastLocationRef = useRef<{ lat: number; lng: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<PathifyError | null>(null);
@@ -23,15 +24,16 @@ export function useHomeData() {
   const [userCoords, setUserCoords] = useState<UserCoordinates | null>(null);
   const [isStale, setIsStale] = useState(false);
   const { showToast } = useToast();
+  const hasVisibleDataRef = useRef(false);
 
   /**
    * Requests foreground location permissions and retrieves current coordinates.
    */
-  const requestLocationPermission = async () => {
+  const requestLocationPermission = useCallback(async () => {
     try {
       let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        console.log('Permission to access location was denied');
+      if (status !== "granted") {
+        logger.info("Home location permission was denied");
         setLocationPermitted(false);
         return null;
       }
@@ -39,10 +41,18 @@ export function useHomeData() {
       let location = await Location.getCurrentPositionAsync({});
       return location.coords;
     } catch (error) {
-      console.error("Location error:", error);
+      logger.warn("Home location lookup failed", error);
       return null;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    setUser((sessionUser as UserProfile | null) ?? null);
+  }, [sessionUser]);
+
+  useEffect(() => {
+    hasVisibleDataRef.current = Boolean(sessionUser || featuredHike || nearbyHikes.length > 0);
+  }, [sessionUser, featuredHike, nearbyHikes.length]);
 
   /**
    * Loads initial user data and cached content from local storage for instant UI.
@@ -73,7 +83,7 @@ export function useHomeData() {
         }
       }
     } catch (e) {
-      console.warn("[useHomeData] Error loading initial cache:", e);
+      logger.warn("Failed to load cached home data", e);
     } finally {
       setLoading(false);
     }
@@ -83,46 +93,43 @@ export function useHomeData() {
     try {
       if (isManualRefresh) setRefreshing(true);
       setError(null);
-      
-      // 1. Independent Fetch: User Profile
-      try {
-        const userProfile = await api.users.me();
-        if (userProfile) setUser(userProfile);
-      } catch (err) {
-        console.warn("[useHomeData] Profile fetch failed:", err);
-      }
+      let stale = false;
 
-      // 2. Independent Fetch: Featured Hikes
-      try {
-        const { data: featured, fromCache: featuredStale } = await api.get<HikeSummary[]>("/editor/featured");
-        if (featured && featured.length > 0) {
-          setFeaturedHike(featured[0]);
-        }
-        if (featuredStale) setIsStale(true);
-      } catch (err) {
-        console.warn("[useHomeData] Featured fetch failed:", err);
-      }
+      const featuredPromise = api
+        .get<HikeSummary[]>("/editor/featured")
+        .then(({ data, fromCache }) => {
+          if (data.length > 0) {
+            setFeaturedHike(data[0]);
+          }
+          stale = stale || fromCache;
+        })
+        .catch((err) => {
+          logger.warn("Featured hikes fetch failed", err);
+        });
 
-      // 3. Independent Fetch: Location & Nearby
-      try {
-        const coords = await requestLocationPermission();
-        if (coords) {
+      const nearbyPromise = requestLocationPermission()
+        .then(async (coords) => {
+          if (!coords) {
+            return;
+          }
+
           setUserCoords(coords);
-          const { data: nearby, fromCache: nearbyStale } = await api.get<HikeSummary[]>(
+          const { data, fromCache } = await api.get<HikeSummary[]>(
             `/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`
           );
-          if (nearby) setNearbyHikes(nearby);
-          if (nearbyStale) setIsStale(true);
-        }
-      } catch (err) {
-        console.warn("[useHomeData] Nearby/Location fetch failed:", err);
-      }
+          setNearbyHikes(data);
+          stale = stale || fromCache;
+        })
+        .catch((err) => {
+          logger.warn("Nearby hikes fetch failed", err);
+        });
 
-      lastFetchRef.current = Date.now();
+      await Promise.allSettled([featuredPromise, nearbyPromise]);
+      setIsStale(stale);
     } catch (err) {
-      console.error("Critical error in loadData:", err);
+      logger.error("Critical home data load failure", err);
       // Only set error if we have NO data at all
-      if (!user && !featuredHike) {
+      if (!hasVisibleDataRef.current) {
         setError(err instanceof PathifyError ? err : new PathifyError("Offline. No cached data available.", 0, "NETWORK"));
       } else {
         showToast("Offline mode. Using cached data.", "error");
@@ -131,7 +138,7 @@ export function useHomeData() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [featuredHike, showToast, user]);
+  }, [requestLocationPermission, showToast]);
 
   useEffect(() => {
      loadInitialData();
@@ -163,7 +170,7 @@ export function useHomeData() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       showToast(faves.includes(hikeId) ? "Removed from favorites" : "Added to favorites", "success");
     } catch (e) {
-      console.error("Failed to toggle fave:", e);
+      logger.warn("Failed to toggle favorite from home", e);
       showToast("Could not update favorites", "error");
     }
   };
