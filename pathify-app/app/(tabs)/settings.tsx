@@ -5,7 +5,6 @@ import { THEME } from "@/constants/Theme";
 import { syncManager } from "../../utils/syncManager";
 import { useToast } from "../../components/ToastProvider";
 import { useFocusEffect, useRouter } from "expo-router";
-import { api } from "../../utils/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "../../context/AuthContext";
 
@@ -75,10 +74,11 @@ export default function SettingsScreen() {
 
   const handleLogout = async () => {
     try {
-      await api.auth.logout();
       await logout();
-      router.replace("/auth/signin");
+      router.dismissAll();
+      router.replace("/");
     } catch (e) {
+      console.error("Logout failed:", e);
       showToast("Logout failed", "error");
     }
   };
