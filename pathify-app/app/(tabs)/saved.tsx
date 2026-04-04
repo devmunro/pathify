@@ -14,6 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useIsFocused } from "@react-navigation/native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "../../utils/api";
 import { useToast } from "../../components/ToastProvider";
 import { THEME } from "@/constants/Theme";
@@ -32,6 +33,7 @@ const { width } = Dimensions.get("window");
  * Displays a combined list of favorite editor hikes and user-planned routes.
  */
 export default function FavoriteRoutesScreen() {
+  const insets = useSafeAreaInsets();
   const [plannedHikes, setPlannedHikes] = useState<SavedHike[]>([]);
   const [favedHikes, setFavedHikes] = useState<SavedHike[]>([]);
   const [activeTab, setActiveTab] = useState<"saved" | "favorites">("saved");
@@ -276,7 +278,7 @@ export default function FavoriteRoutesScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
         <HomeHeader />
         
         <View style={styles.titleRow}>
@@ -350,7 +352,7 @@ export default function FavoriteRoutesScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: THEME.surface, paddingTop: 40 },
+  container: { flex: 1, backgroundColor: THEME.surface },
   header: { paddingHorizontal: 24, marginBottom: 24 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 8 },
   title: { 

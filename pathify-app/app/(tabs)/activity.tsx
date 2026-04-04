@@ -7,6 +7,7 @@ import {
   ScrollView
 } from "react-native";
 import { useFocusEffect } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 // Modular Components
 import { HomeHeader } from "../../components/home/HomeHeader";
@@ -28,6 +29,7 @@ import { refreshAppState } from "../../utils/appRefresh";
  * Displays a historical log of the user's recorded and planned journeys.
  */
 export default function ActivityScreen() {
+  const insets = useSafeAreaInsets();
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [stats, setStats] = useState<Omit<ActivityFeed, "items"> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -112,7 +114,11 @@ export default function ActivityScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ paddingTop: insets.top + 16 }}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={styles.header}>
         <HomeHeader />
       </View>
@@ -146,7 +152,7 @@ export default function ActivityScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: THEME.surface, paddingTop: 40 },
+  container: { flex: 1, backgroundColor: THEME.surface },
   header: { paddingHorizontal: 24 },
   centered: { justifyContent: "center", alignItems: "center" },
   list: { paddingHorizontal: 20 },

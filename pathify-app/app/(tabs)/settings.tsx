@@ -1,6 +1,7 @@
 import React from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Linking, ScrollView, RefreshControl } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { THEME } from "@/constants/Theme";
 import { syncManager } from "../../utils/syncManager";
 import { useToast } from "../../components/ToastProvider";
@@ -12,6 +13,7 @@ import { checkBackendReachability } from "../../utils/reachability";
 import { refreshAppState } from "../../utils/appRefresh";
 
 export default function SettingsScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { logout, user } = useAuth();
   const [pendingCount, setPendingCount] = React.useState(0);
@@ -69,7 +71,6 @@ export default function SettingsScreen() {
   const handleLogout = async () => {
     try {
       await logout();
-      router.dismissAll();
       router.replace("/");
     } catch (e) {
       logger.error("Logout failed", e);
@@ -116,7 +117,7 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 40 }]}
       showsVerticalScrollIndicator={false}
       refreshControl={
         <RefreshControl
@@ -296,7 +297,6 @@ const styles = StyleSheet.create({
     backgroundColor: THEME.surface,
   },
   content: {
-    paddingTop: 80,
     paddingBottom: 120,
   },
   header: { 

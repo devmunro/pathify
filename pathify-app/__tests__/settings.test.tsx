@@ -4,7 +4,6 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import SettingsScreen from "@/app/(tabs)/settings";
 
 const mockReplace = jest.fn();
-const mockDismissAll = jest.fn();
 const mockLogout = jest.fn();
 const mockShowToast = jest.fn();
 const mockGetQueueCount = jest.fn();
@@ -12,7 +11,6 @@ const mockGetQueueCount = jest.fn();
 jest.mock("expo-router", () => ({
   useRouter: () => ({
     replace: mockReplace,
-    dismissAll: mockDismissAll,
   }),
   useFocusEffect: (callback: () => void) => callback(),
 }));
@@ -43,10 +41,18 @@ jest.mock("react-native/Libraries/Linking/Linking", () => ({
   openURL: jest.fn(async () => undefined),
 }));
 
+jest.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+  }),
+}));
+
 describe("Settings logout flow", () => {
   beforeEach(() => {
     mockReplace.mockReset();
-    mockDismissAll.mockReset();
     mockLogout.mockReset();
     mockShowToast.mockReset();
     mockGetQueueCount.mockReset();
@@ -66,7 +72,6 @@ describe("Settings logout flow", () => {
 
     await waitFor(() => {
       expect(mockLogout).toHaveBeenCalled();
-      expect(mockDismissAll).toHaveBeenCalled();
       expect(mockReplace).toHaveBeenCalledWith("/");
     });
   });

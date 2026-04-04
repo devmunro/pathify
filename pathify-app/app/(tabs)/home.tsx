@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getDistance } from "../../utils/geo";
 import { useHomeData } from "../../hooks/useHomeData";
 import { Skeleton } from "../../components/Skeleton";
@@ -34,6 +35,7 @@ import { refreshAppState } from "../../utils/appRefresh";
  * Displays user overview, featured hikes, and nearby trails.
  */
 export default function Home() {
+  const insets = useSafeAreaInsets();
   const {
     user,
     featuredHike,
@@ -87,7 +89,8 @@ export default function Home() {
 
   return (
     <ScrollView 
-      style={styles.container} 
+      style={styles.container}
+      contentContainerStyle={{ paddingTop: insets.top + 16 }}
       showsVerticalScrollIndicator={false}
       refreshControl={
         <RefreshControl 
@@ -149,7 +152,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: THEME.surface,
-    paddingTop: 40,
   },
   centered: {
     justifyContent: "center",
