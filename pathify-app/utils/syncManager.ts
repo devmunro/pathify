@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "./api";
+import { logger } from "./logger";
 import type { QueuedMutationResult } from "@/types/domain";
 
 const SYNC_QUEUE_KEY = "pathify_sync_queue";
@@ -34,9 +35,9 @@ export const syncManager = {
       };
       queue.push(newRequest);
       await AsyncStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(queue));
-      console.log(`[SyncManager] Queued ${method} to ${endpoint}`);
+      logger.info("Queued offline mutation", { method, endpoint, requestId: newRequest.id });
     } catch (e) {
-      console.error("[SyncManager] Error queuing request:", e);
+      logger.error("Failed to queue offline mutation", e);
     }
   },
 
@@ -48,7 +49,7 @@ export const syncManager = {
       const jsonValue = await AsyncStorage.getItem(SYNC_QUEUE_KEY);
       return jsonValue != null ? JSON.parse(jsonValue) : [];
     } catch (e) {
-      console.error("[SyncManager] Error loading queue:", e);
+      logger.error("Failed to load sync queue", e);
       return [];
     }
   },
@@ -74,7 +75,7 @@ export const syncManager = {
     const queue = await syncManager.getQueue();
     if (queue.length === 0) return;
 
-    console.log(`[SyncManager] Processing ${queue.length} pending requests...`);
+    logger.info("Processing sync queue", { queued: queue.length });
     const remaining: PendingRequest[] = [];
 
     for (const req of queue) {
@@ -95,10 +96,14 @@ export const syncManager = {
           continue;
         }
 
-        console.log(`[SyncManager] Successfully synced ${req.id}`);
+        logger.info("Offline mutation synced", { requestId: req.id, endpoint: req.endpoint });
       } catch (e) {
         const message = e instanceof Error ? e.message : "Unknown sync error";
-        console.warn(`[SyncManager] Failed to sync ${req.id}, keeping in queue`, e);
+        logger.warn("Offline mutation failed to sync and stayed queued", {
+          requestId: req.id,
+          endpoint: req.endpoint,
+          error: e,
+        });
         remaining.push({ ...req, lastError: message });
       }
     }

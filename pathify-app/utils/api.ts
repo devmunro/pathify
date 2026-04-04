@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { syncManager } from "./syncManager";
+import { logger } from "./logger";
 import {
   clearStoredSession,
   getStoredToken,
@@ -32,7 +33,7 @@ export class PathifyError extends Error {
 }
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || (__DEV__ ? "http://10.0.2.2:8000" : "");
-console.log(`[API] Initialized with BASE_URL: ${API_BASE}`);
+logger.info("API client initialized", { baseUrl: API_BASE || "missing" });
 
 const getApiBase = () => {
   if (!API_BASE) {
@@ -68,7 +69,7 @@ const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
     const { data, timestamp } = JSON.parse(cached);
     if (Date.now() - timestamp > CACHE_TTL) {
       // Stale but maybe better than nothing if truly offline
-      console.log(`[API] Cache stale for ${endpoint}`);
+      logger.debug("Using stale cache entry", { endpoint });
     }
     return data as T;
   } catch (e) {
@@ -83,7 +84,7 @@ const setCachedData = async <T>(endpoint: string, data: T) => {
       JSON.stringify({ data, timestamp: Date.now() })
     );
   } catch (e) {
-    console.error(`[API] Error caching ${endpoint}:`, e);
+    logger.warn("Failed to cache API response", { endpoint, error: e });
   }
 };
 
@@ -95,7 +96,7 @@ export const api = {
   auth: {
     loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
       const url = `${getApiBase()}/auth/login/google`;
-      console.log(`[API] LOGIN GOOGLE: ${url}`);
+      logger.debug("Starting Google login request", { url });
       try {
         const response = await fetch(url, {
           method: "POST",
@@ -104,7 +105,7 @@ export const api = {
         });
         if (!response.ok) {
           const text = await response.text();
-          console.error(`[API] LOGIN GOOGLE Error ${response.status}: ${text}`);
+          logger.warn("Google login request failed", { status: response.status, body: text });
           throw new Error("Login failed");
         }
         const data = await response.json();
@@ -113,7 +114,7 @@ export const api = {
         }
         return data;
       } catch (err) {
-        console.error(`[API] LOGIN GOOGLE Network Error:`, err);
+        logger.error("Google login network error", err);
         throw err;
       }
     },
@@ -123,7 +124,7 @@ export const api = {
      */
     loginDev: async (email: string): Promise<{ access_token: string; user: StoredUser }> => {
       const url = `${getApiBase()}/auth/login/dev`;
-      console.log(`[API] LOGIN DEV: ${url} for ${email}`);
+      logger.debug("Starting developer login request", { url, email });
       try {
         const response = await fetch(url, {
           method: "POST",
@@ -132,7 +133,7 @@ export const api = {
         });
         if (!response.ok) {
           const errBody = await response.text();
-          console.error(`[API] LOGIN DEV Error ${response.status}: ${errBody}`);
+          logger.warn("Developer login request failed", { status: response.status, body: errBody });
           throw new PathifyError(`Server Error: ${response.status}`, response.status, "SERVER");
         }
         const data = await response.json();
@@ -142,12 +143,12 @@ export const api = {
         return data;
       } catch (err) {
         if (err instanceof PathifyError) throw err;
-        console.error(`[API] LOGIN DEV Network Error:`, err);
+        logger.error("Developer login network error", err);
         throw new PathifyError(`Connection Failed. Is the server running?`, 0, "NETWORK");
       }
     },
     logout: async () => {
-      console.log("[API] LOGOUT");
+      logger.debug("Clearing local auth session");
       await clearStoredSession();
     },
     validateSession: async (): Promise<UserProfile> => {
@@ -163,7 +164,7 @@ export const api = {
    */
   get: async <T>(endpoint: string): Promise<{ data: T; fromCache: boolean }> => {
     const url = `${getApiBase()}${endpoint}`;
-    console.log(`[API] GET: ${url}`);
+    logger.debug("GET request", { url });
     const headers = await getHeaders();
     
     const controller = new AbortController();
@@ -199,7 +200,7 @@ export const api = {
    */
   post: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
     const url = `${getApiBase()}${endpoint}`;
-    console.log(`[API] POST: ${url}`);
+    logger.debug("POST request", { url });
     const headers = await getHeaders();
     try {
       const response = await fetch(url, {
@@ -209,18 +210,18 @@ export const api = {
       });
       if (!response.ok) {
         const text = await response.text();
-        console.error(`[API] POST ${endpoint} Error ${response.status}: ${text}`);
+        logger.warn("POST request failed", { endpoint, status: response.status, body: text });
         throw new PathifyError(`Failed to post to ${endpoint}`, response.status, "SERVER");
       }
       return (await response.json()) as T;
     } catch (err) {
       if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "POST", body);
-        console.warn(`[API] POST to ${endpoint} failed, queued for later.`);
+        logger.warn("POST request queued for later sync", { endpoint });
         return { queued: true };
       }
       if (err instanceof PathifyError) throw err;
-      console.error(`[API] POST ${endpoint} Network Error:`, err);
+      logger.error("POST network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
     }
   },
@@ -231,7 +232,7 @@ export const api = {
    */
   patch: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
     const url = `${getApiBase()}${endpoint}`;
-    console.log(`[API] PATCH: ${url}`);
+    logger.debug("PATCH request", { url });
     const headers = await getHeaders();
     try {
       const response = await fetch(url, {
@@ -241,7 +242,7 @@ export const api = {
       });
       if (!response.ok) {
         const text = await response.text();
-        console.error(`[API] PATCH ${endpoint} Error ${response.status}: ${text}`);
+        logger.warn("PATCH request failed", { endpoint, status: response.status, body: text });
         const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
         throw new PathifyError(`Failed to patch ${endpoint}`, response.status, errorType);
       }
@@ -249,11 +250,11 @@ export const api = {
     } catch (err) {
       if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "PATCH", body);
-        console.warn(`[API] PATCH to ${endpoint} failed, queued for later.`);
+        logger.warn("PATCH request queued for later sync", { endpoint });
         return { queued: true };
       }
       if (err instanceof PathifyError) throw err;
-      console.error(`[API] PATCH ${endpoint} Network Error:`, err);
+      logger.error("PATCH network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
     }
   },
@@ -264,7 +265,7 @@ export const api = {
    */
   put: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
     const url = `${getApiBase()}${endpoint}`;
-    console.log(`[API] PUT: ${url}`);
+    logger.debug("PUT request", { url });
     const headers = await getHeaders();
     try {
       const response = await fetch(url, {
@@ -274,7 +275,7 @@ export const api = {
       });
       if (!response.ok) {
         const text = await response.text();
-        console.error(`[API] PUT ${endpoint} Error ${response.status}: ${text}`);
+        logger.warn("PUT request failed", { endpoint, status: response.status, body: text });
         const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
         throw new PathifyError(`Failed to update ${endpoint}`, response.status, errorType);
       }
@@ -282,11 +283,11 @@ export const api = {
     } catch (err) {
       if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "PUT", body);
-        console.warn(`[API] PUT to ${endpoint} failed, queued for later.`);
+        logger.warn("PUT request queued for later sync", { endpoint });
         return { queued: true };
       }
       if (err instanceof PathifyError) throw err;
-      console.error(`[API] PUT ${endpoint} Network Error:`, err);
+      logger.error("PUT network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
     }
   },
@@ -298,7 +299,7 @@ export const api = {
   delete: async <T>(endpoint: string, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
     const url = `${getApiBase()}${endpoint}`;
     const headers = await getHeaders();
-    console.log(`[API] DELETE: ${url}`);
+    logger.debug("DELETE request", { url });
     try {
       const response = await fetch(url, {
         method: "DELETE",
@@ -306,18 +307,18 @@ export const api = {
       });
       if (!response.ok) {
         const text = await response.text();
-        console.error(`[API] DELETE ${endpoint} Error ${response.status}: ${text}`);
+        logger.warn("DELETE request failed", { endpoint, status: response.status, body: text });
         throw new PathifyError(`Failed to delete from ${endpoint}`, response.status, "SERVER");
       }
       return (await response.json()) as T;
     } catch (err) {
       if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
         await syncManager.queueRequest(endpoint, "DELETE", {});
-        console.warn(`[API] DELETE to ${endpoint} failed, queued for later.`);
+        logger.warn("DELETE request queued for later sync", { endpoint });
         return { queued: true };
       }
       if (err instanceof PathifyError) throw err;
-      console.error(`[API] DELETE ${endpoint} Network Error:`, err);
+      logger.error("DELETE network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
     }
   },
@@ -327,7 +328,7 @@ export const api = {
      * Fetch all available hikes.
      */
     getAll: async () => {
-      console.log("[API] HIKES.GET_ALL");
+      logger.debug("Fetching all hikes");
       const { data } = await api.get<HikeSummary[]>("/hike/hikes");
       return data;
     },
@@ -335,7 +336,7 @@ export const api = {
      * Fetch a single hike by ID.
      */
     get: async (hikeId: string) => {
-      console.log(`[API] HIKES.GET: ${hikeId}`);
+      logger.debug("Fetching hike detail", { hikeId });
       const { data } = await api.get<HikeSummary>(`/hike/detail/${hikeId}`);
       return data;
     },
@@ -354,21 +355,21 @@ export const api = {
       difficulty?: number;
       is_completed?: boolean;
     }): Promise<HikeSummary | QueuedMutationResult> => {
-      console.log("[API] HIKES.CREATE");
+      logger.debug("Creating completed hike");
       return api.post<HikeSummary>("/hike/hikes", hikeData);
     },
     /**
      * Update an existing hike's metadata or path.
      */
     update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[]; is_live?: boolean }): Promise<HikeSummary | QueuedMutationResult> => {
-      console.log(`[API] HIKES.UPDATE: /hike/hikes/${hikeId}`);
+      logger.debug("Updating hike", { hikeId });
       return api.put<HikeSummary>(`/hike/hikes/${hikeId}`, updateData);
     },
     /**
      * Fetch hikes planned by the current user.
      */
     getUserPlanned: async () => {
-      console.log("[API] HIKES.GET_USER_PLANNED");
+      logger.debug("Fetching planned routes");
       const { data } = await api.get<HikeSummary[]>("/hike/user-planned");
       return data;
     },
@@ -376,7 +377,7 @@ export const api = {
      * Fetch recent activity feed.
      */
     getActivity: async () => {
-      console.log("[API] HIKES.GET_ACTIVITY");
+      logger.debug("Fetching activity feed");
       const { data } = await api.get<ActivityFeed>("/hike/activity");
       const queue = await syncManager.getQueue();
       
@@ -414,14 +415,14 @@ export const api = {
      * Save a route planned on the map.
      */
     savePlannedRoute: async (hikeData: SyncRequestBody): Promise<HikeSummary | QueuedMutationResult> => {
-      console.log("[API] HIKES.SAVE_PLANNED");
+      logger.debug("Saving planned route");
       return api.post<HikeSummary>("/hike/user-planned", hikeData);
     },
     /**
      * Delete a planned route.
      */
     deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean } | QueuedMutationResult> => {
-      console.log(`[API] HIKES.DELETE_PLANNED: ${hikeId}`);
+      logger.debug("Deleting planned route", { hikeId });
       return api.delete<{ deleted: boolean }>(`/hike/user-planned/${hikeId}`);
     },
   },
@@ -431,7 +432,7 @@ export const api = {
      * Fetch current user's profile.
      */
     me: async (): Promise<UserProfile> => {
-      console.log("[API] USERS.ME");
+      logger.debug("Fetching current user profile");
       const { data } = await api.get<UserProfile>("/users/me");
       return data;
     },
@@ -439,14 +440,14 @@ export const api = {
      * Toggle favorite status for a hike.
      */
     fave: async (hikeId: string): Promise<{ faves?: string[] } | QueuedMutationResult> => {
-      console.log(`[API] USERS.FAVE: ${hikeId}`);
+      logger.debug("Toggling favorite hike", { hikeId });
       return api.post<{ faves?: string[] }>(`/users/fave/${hikeId}`, {});
     },
     /**
      * Fetch user's favorite hikes.
      */
     getFaves: async (): Promise<HikeSummary[]> => {
-      console.log("[API] USERS.GET_FAVES");
+      logger.debug("Fetching favorite hikes");
       const { data } = await api.get<HikeSummary[]>("/users/faves");
       return data;
     },

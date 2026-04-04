@@ -17,6 +17,7 @@ import { api } from "../../utils/api";
 import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
 import { THEME } from "@/constants/Theme";
 import { useAuth } from "@/context/AuthContext";
+import { logger } from "@/utils/logger";
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -64,12 +65,13 @@ export default function LoginScreen() {
     };
 
     if (request) {
-      console.log(`[AUTH] Redirect URI: ${request.redirectUri}`);
-      console.log(`[AUTH] Auth URL: ${request.url}`);
-      console.log(`[AUTH] App scheme: pathify`);
-      console.log(`[AUTH] Android package: ${ANDROID_PACKAGE_NAME}`);
-      console.log(`[AUTH] Expo execution environment: ${Constants.executionEnvironment}`);
-      console.log(`[AUTH] For Android native OAuth, ensure the Android Client ID uses package ${ANDROID_PACKAGE_NAME} and the correct SHA-1 fingerprint.`);
+      logger.debug("Google auth request prepared", {
+        redirectUri: request.redirectUri,
+        authUrl: request.url,
+        appScheme: "pathify",
+        androidPackageName: ANDROID_PACKAGE_NAME,
+        executionEnvironment: Constants.executionEnvironment,
+      });
     }
     if (response?.type === "success") {
       const idToken =
@@ -79,7 +81,7 @@ export default function LoginScreen() {
       if (idToken) {
         void finishGoogleLogin(idToken);
       } else {
-        console.log("[AUTH] Google success response missing id_token:", response);
+        logger.warn("Google auth succeeded without returning an ID token", response);
         Alert.alert(
           "Google Login Error",
           "Google did not return an ID token. Please try again."
@@ -94,7 +96,7 @@ export default function LoginScreen() {
         response.params?.error ||
         "Google rejected the request.";
 
-      console.log("[AUTH] Google auth error response:", response);
+      logger.warn("Google auth returned an error response", response);
       Alert.alert("Google Login Error", details);
     }
   }, [completeLogin, request, response, router]);

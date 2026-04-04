@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from "
 import { api, PathifyError } from "@/utils/api";
 import { clearStoredSession, readStoredSession } from "@/utils/authStorage";
 import type { StoredUser } from "@/types/domain";
+import { logger } from "@/utils/logger";
 
 type AuthContextValue = {
   isHydrating: boolean;
@@ -65,7 +66,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
             return;
           }
-          console.warn("[Auth] Session validation skipped:", error);
+          logger.warn("Session validation was skipped after a non-auth failure", error);
         }
       } finally {
         if (isMounted) {
