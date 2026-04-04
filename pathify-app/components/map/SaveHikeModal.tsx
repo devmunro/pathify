@@ -92,7 +92,7 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
       };
 
       const res = await api.hikes.savePlannedRoute(payload);
-      if (res && res.queued) {
+      if ("queued" in res && res.queued) {
         showToast("Hike saved locally and will sync when online!", "success");
       } else {
         showToast("Hike saved to your collection!", "success");

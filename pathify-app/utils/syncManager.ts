@@ -1,14 +1,18 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "./api";
+import type { QueuedMutationResult } from "@/types/domain";
 
 const SYNC_QUEUE_KEY = "pathify_sync_queue";
+
+export type SyncRequestBody = Record<string, unknown>;
 
 export interface PendingRequest {
   id: string;
   endpoint: string;
   method: "POST" | "PATCH" | "PUT" | "DELETE";
-  body: any;
+  body: SyncRequestBody;
   timestamp: number;
+  lastError?: string;
 }
 
 /**
@@ -18,7 +22,7 @@ export const syncManager = {
   /**
    * Adds a request to the sync queue.
    */
-  queueRequest: async (endpoint: string, method: PendingRequest["method"], body: any) => {
+  queueRequest: async (endpoint: string, method: PendingRequest["method"], body: SyncRequestBody) => {
     try {
       const queue = await syncManager.getQueue();
       const newRequest: PendingRequest = {
@@ -59,7 +63,14 @@ export const syncManager = {
   /**
    * Processes the sync queue, attempting to send all pending requests.
    */
-  processQueue: async () => {
+  processQueue: async (): Promise<
+    | {
+        attempted: number;
+        synced: number;
+        remaining: number;
+      }
+    | undefined
+  > => {
     const queue = await syncManager.getQueue();
     if (queue.length === 0) return;
 
@@ -68,23 +79,36 @@ export const syncManager = {
 
     for (const req of queue) {
       try {
+        let result: unknown;
         if (req.method === "POST") {
-          await api.post(req.endpoint, req.body, true); // true to skip re-queuing
+          result = await api.post(req.endpoint, req.body, true);
+        } else if (req.method === "PATCH") {
+          result = await api.patch(req.endpoint, req.body, true);
         } else if (req.method === "PUT") {
-          // If update method exists in api
-          const url = `${req.endpoint}`; 
-          // Custom handling for PUT if needed
+          result = await api.put(req.endpoint, req.body, true);
         } else if (req.method === "DELETE") {
-          await api.delete(req.endpoint, true);
+          result = await api.delete(req.endpoint, true);
         }
+
+        if ((result as QueuedMutationResult | undefined)?.queued) {
+          remaining.push(req);
+          continue;
+        }
+
         console.log(`[SyncManager] Successfully synced ${req.id}`);
       } catch (e) {
+        const message = e instanceof Error ? e.message : "Unknown sync error";
         console.warn(`[SyncManager] Failed to sync ${req.id}, keeping in queue`, e);
-        remaining.push(req);
+        remaining.push({ ...req, lastError: message });
       }
     }
 
     await AsyncStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(remaining));
+    return {
+      attempted: queue.length,
+      synced: queue.length - remaining.length,
+      remaining: remaining.length,
+    };
   },
 
   /**

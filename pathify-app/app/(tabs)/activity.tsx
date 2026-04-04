@@ -1,19 +1,12 @@
 import React, { useState } from "react";
 import { 
   View, 
-  Text, 
   StyleSheet, 
   FlatList, 
-  TouchableOpacity, 
-  Image, 
-  Dimensions, 
-  ActivityIndicator,
+  RefreshControl,
   ScrollView
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { useFocusEffect, router } from "expo-router";
-import * as Haptics from "expo-haptics";
-import { Skeleton } from "../../components/Skeleton";
+import { useFocusEffect } from "expo-router";
 
 // Modular Components
 import { HomeHeader } from "../../components/home/HomeHeader";
@@ -22,37 +15,11 @@ import { ActivityStats } from "../../components/activity/ActivityStats";
 import { JourneyCard } from "../../components/activity/JourneyCard";
 import { EmptyActivity } from "../../components/activity/EmptyActivity";
 import { ActivitySkeleton } from "../../components/activity/ActivitySkeleton";
+import { ErrorState } from "../../components/common/ErrorState";
 import { api } from "../../utils/api";
-import { 
-  formatDate, 
-  formatDuration, 
-  metersToFeet, 
-  getDifficultyInfo 
-} from "../../utils/geo";
+import { PathifyError } from "../../utils/api";
 import { THEME } from "@/constants/Theme";
-import { syncManager } from "../../utils/syncManager";
-
-const { width } = Dimensions.get("window");
-
-interface ActivityItem {
-  id: string;
-  title: string;
-  type: "recorded" | "planned";
-  distance_km: number;
-  elevation_gain_m: number;
-  duration_minutes: number;
-  start_time: string;
-  difficulty: number;
-  terrain_tags: string[];
-  image_url?: string;
-  is_pending?: boolean;
-}
-
-interface ActivityStats {
-  total_hikes: number;
-  total_miles: number;
-  total_elevation: number;
-}
+import type { ActivityFeed, ActivityItem } from "@/types/domain";
 
 /**
  * Activity Feed screen.
@@ -60,12 +27,19 @@ interface ActivityStats {
  */
 export default function ActivityScreen() {
   const [items, setItems] = useState<ActivityItem[]>([]);
-  const [stats, setStats] = useState<ActivityStats | null>(null);
+  const [stats, setStats] = useState<Omit<ActivityFeed, "items"> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<PathifyError | null>(null);
 
-  const loadData = async () => {
+  const loadData = async (isManualRefresh = false) => {
     try {
-      setLoading(true);
+      setError(null);
+      if (isManualRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
       const data = await api.hikes.getActivity();
       setItems(data.items);
       setStats({
@@ -75,8 +49,14 @@ export default function ActivityScreen() {
       });
     } catch (e) {
       console.error("Failed to load activity:", e);
+      const activityError =
+        e instanceof PathifyError
+          ? e
+          : new PathifyError("Could not load activity.", 0, "NETWORK");
+      setError(activityError);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -88,6 +68,23 @@ export default function ActivityScreen() {
 
   if (loading && items.length === 0) {
     return <ActivitySkeleton />;
+  }
+
+  if (error && items.length === 0) {
+    return (
+      <ErrorState
+        title={error.type === "NETWORK" ? "Activity Unavailable" : "Couldn't Load Activity"}
+        message={
+          error.type === "NETWORK"
+            ? "We couldn't reach Pathify and there isn't any cached activity ready to show yet."
+            : "Something went wrong while loading your journey history. Please try again."
+        }
+        icon="stats-chart-outline"
+        onRetry={() => {
+          void loadData(true);
+        }}
+      />
+    );
   }
 
   return (
@@ -107,6 +104,15 @@ export default function ActivityScreen() {
         keyExtractor={item => item.id}
         scrollEnabled={false}
         contentContainerStyle={styles.list}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              void loadData(true);
+            }}
+            tintColor={THEME.primary}
+          />
+        }
         ListEmptyComponent={<EmptyActivity />}
       />
 

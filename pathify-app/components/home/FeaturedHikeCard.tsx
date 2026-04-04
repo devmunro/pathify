@@ -3,11 +3,12 @@ import { View, Text, TouchableOpacity, StyleSheet, ImageBackground } from "react
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { getDistance } from "../../utils/geo";
+import type { HikeSummary, UserCoordinates } from "@/types/domain";
 
 interface FeaturedHikeCardProps {
-  featuredHike: any;
-  userCoords?: { latitude: number; longitude: number } | null;
-  onPress: (trail: any) => void;
+  featuredHike: HikeSummary | null;
+  userCoords?: UserCoordinates | null;
+  onPress: (trail: HikeSummary) => void;
   toggleFave: (id: string) => void;
   isFaved: (id: string) => boolean;
   isOffline?: boolean;

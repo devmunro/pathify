@@ -8,7 +8,7 @@ import {
   ImageBackground, 
   Dimensions, 
   ActivityIndicator,
-  ScrollView
+  RefreshControl
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
@@ -19,6 +19,9 @@ import { useToast } from "../../components/ToastProvider";
 import { THEME } from "@/constants/Theme";
 import { getDifficultyInfo } from "../../utils/geo";
 import { HomeHeader } from "../../components/home/HomeHeader";
+import { ErrorState } from "../../components/common/ErrorState";
+import { PathifyError } from "../../utils/api";
+import type { HikeSummary, SavedHike } from "@/types/domain";
 
 const { width } = Dimensions.get("window");
 
@@ -27,12 +30,14 @@ const { width } = Dimensions.get("window");
  * Displays a combined list of favorite editor hikes and user-planned routes.
  */
 export default function FavoriteRoutesScreen() {
-  const [plannedHikes, setPlannedHikes] = useState<any[]>([]);
-  const [favedHikes, setFavedHikes] = useState<any[]>([]);
+  const [plannedHikes, setPlannedHikes] = useState<SavedHike[]>([]);
+  const [favedHikes, setFavedHikes] = useState<SavedHike[]>([]);
   const [activeTab, setActiveTab] = useState<"saved" | "favorites">("saved");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [hasLoadedPlanned, setHasLoadedPlanned] = useState(false);
   const [hasLoadedFaved, setHasLoadedFaved] = useState(false);
+  const [error, setError] = useState<PathifyError | null>(null);
   const isFocused = useIsFocused();
   const { showToast } = useToast();
 
@@ -44,26 +49,47 @@ export default function FavoriteRoutesScreen() {
         if (activeTab === "favorites" && hasLoadedFaved) return;
       }
 
-      setLoading(true);
+      setError(null);
+      if (forceRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
       
       if (activeTab === "favorites") {
         // 1. Fetch Faved Editor Hikes
         const faves = await api.users.getFaves();
-        const favedItems = faves.map((h: any) => ({ ...h, savedType: "faved" }));
-        setFavedHikes(favedItems.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+        const favedItems: SavedHike[] = faves.map((h: HikeSummary) => ({
+          ...h,
+          created_at: h.created_at ?? new Date().toISOString(),
+          savedType: "faved",
+        }));
+        setFavedHikes(favedItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
         setHasLoadedFaved(true);
       } else {
         // 2. Fetch User-Planned Hikes (Saved)
         const userPlanned = await api.hikes.getUserPlanned();
-        const plannedItems = userPlanned.map((h: any) => ({ ...h, savedType: "planned" }));
-        setPlannedHikes(plannedItems.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+        const plannedItems: SavedHike[] = userPlanned.map((h: HikeSummary) => ({
+          ...h,
+          created_at: h.created_at ?? new Date().toISOString(),
+          savedType: "planned",
+        }));
+        setPlannedHikes(plannedItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
         setHasLoadedPlanned(true);
       }
     } catch (e) {
       console.error("Failed to load saved routes:", e);
-      showToast("Error loading routes", "error");
+      const routeError =
+        e instanceof PathifyError
+          ? e
+          : new PathifyError("Could not load your saved routes.", 0, "NETWORK");
+      setError(routeError);
+      if (forceRefresh || plannedHikes.length > 0 || favedHikes.length > 0) {
+        showToast(routeError.type === "NETWORK" ? "Offline. Showing saved data when available." : "Error loading routes", "error");
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -73,7 +99,24 @@ export default function FavoriteRoutesScreen() {
 
   const currentHikes = activeTab === "saved" ? plannedHikes : favedHikes;
 
-  const renderStats = (item: any) => {
+  if (error && currentHikes.length === 0 && !loading) {
+    return (
+      <ErrorState
+        title={error.type === "NETWORK" ? "Saved Routes Unavailable" : "Couldn't Load Routes"}
+        message={
+          error.type === "NETWORK"
+            ? "We couldn't reach Pathify and there isn't any saved route data ready on this device yet."
+            : "Something went wrong while loading your saved routes. Please try again."
+        }
+        icon={activeTab === "saved" ? "map-outline" : "heart-outline"}
+        onRetry={() => {
+          void loadData(true);
+        }}
+      />
+    );
+  }
+
+  const renderStats = (item: SavedHike) => {
     const diff = getDifficultyInfo(item.difficulty);
     return (
       <View style={styles.statsRow}>
@@ -98,7 +141,12 @@ export default function FavoriteRoutesScreen() {
   const toggleFave = async (hikeId: string) => {
     try {
       const res = await api.users.fave(hikeId);
-      showToast(res.faves?.includes(hikeId) ? "Added to favorites" : "Removed from favorites", "success");
+      if ("queued" in res && res.queued) {
+        showToast("Favorite update queued", "info");
+      } else {
+        const updatedFaves = "faves" in res && Array.isArray(res.faves) ? res.faves : [];
+        showToast(updatedFaves.includes(hikeId) ? "Added to favorites" : "Removed from favorites", "success");
+      }
       
       // Force refresh for the active tab to show changes
       loadData(true); 
@@ -121,7 +169,7 @@ export default function FavoriteRoutesScreen() {
             setPlannedHikes(prev => prev.filter(h => h.id !== hikeId));
             
             const res = await api.hikes.deletePlannedRoute(hikeId);
-            if (res.queued) {
+            if ("queued" in res && res.queued) {
               showToast("Delete queued (offline)", "info");
             } else {
               showToast("Route deleted successfully", "success");
@@ -138,7 +186,7 @@ export default function FavoriteRoutesScreen() {
     );
   };
 
-  const renderItem = ({ item }: { item: any }) => (
+  const renderItem = ({ item }: { item: SavedHike }) => (
     <TouchableOpacity 
       style={styles.card} 
       onPress={() => router.push({
@@ -227,19 +275,33 @@ export default function FavoriteRoutesScreen() {
           renderItem={renderItem}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.list}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                void loadData(true);
+              }}
+              tintColor={THEME.primary}
+            />
+          }
           ListEmptyComponent={
             <View style={styles.empty}>
               <Ionicons 
                 name={activeTab === "saved" ? "map-outline" : "heart-outline"} 
                 size={64} 
                 color={THEME.text_dim} 
-                opacity={0.3} 
+                style={styles.emptyIcon}
               />
               <Text style={styles.emptyText}>
                 {activeTab === "saved" 
                   ? "No saved routes yet. Plan your first journey!" 
                   : "No favorites yet. Start exploring!"
                 }
+              </Text>
+              <Text style={styles.emptyHint}>
+                {activeTab === "saved"
+                  ? "Routes you plan on the map will show up here, even when you are offline."
+                  : "Heart the editor picks you love and they will be ready here for quick access."}
               </Text>
             </View>
           }
@@ -367,11 +429,21 @@ const styles = StyleSheet.create({
   
   centered: { flex: 1, justifyContent: "center", alignItems: "center" },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", marginTop: 60 },
+  emptyIcon: { opacity: 0.3 },
   emptyText: { 
     fontFamily: THEME.fonts.body,
     marginTop: 20, 
     color: THEME.text_dim, 
     fontSize: 16, 
     fontWeight: "600" 
-  }
+  },
+  emptyHint: {
+    fontFamily: THEME.fonts.body,
+    marginTop: 10,
+    color: THEME.text_dim,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: "center",
+    maxWidth: 260,
+  },
 });

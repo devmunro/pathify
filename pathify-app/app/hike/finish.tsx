@@ -69,7 +69,7 @@ export default function FinishHike() {
         start_time: new Date().toISOString()
       });
       
-      if (response && response.queued) {
+      if ("queued" in response && response.queued) {
         showToast("Hike saved locally and will sync when online!", "success");
       } else {
         showToast("Hike saved successfully!", "success");
@@ -157,9 +157,9 @@ export default function FinishHike() {
                 <Text style={styles.warningTitle}>Insufficient Data</Text>
               </View>
               <Text style={styles.warningText}>
-                We didn't detect enough movement (at least 10m) to save a valid journey. 
+                We didn&apos;t detect enough movement (at least 10m) to save a valid journey.
                 This can happen if:
-                {"\n"}• You haven't walked far enough.
+                {"\n"}• You haven&apos;t walked far enough.
                 {"\n"}• Your GPS signal was weak.
               </Text>
             </View>
@@ -405,3 +405,4 @@ const styles = StyleSheet.create({
     opacity: 0.8,
   }
 });
+
