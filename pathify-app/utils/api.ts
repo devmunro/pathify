@@ -93,6 +93,9 @@ const setCachedData = async <T>(endpoint: string, data: T) => {
  * Centralized utility for handling authentication, hike data, and user profiles.
  */
 export const api = {
+  cache: {
+    get: async <T>(endpoint: string): Promise<T | null> => getCachedData<T>(endpoint),
+  },
   auth: {
     loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
       const url = `${getApiBase()}/auth/login/google`;
