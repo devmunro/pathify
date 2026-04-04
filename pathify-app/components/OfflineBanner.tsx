@@ -19,9 +19,9 @@ export const OfflineBanner: React.FC = () => {
   const pathname = usePathname();
 
   useEffect(() => {
-    const checkStatus = async (nextCount?: number) => {
+    const checkStatus = async (nextCount?: number, forceReachability = false) => {
       const [isBackendReachable, count] = await Promise.all([
-        checkBackendReachability(),
+        checkBackendReachability(forceReachability),
         typeof nextCount === "number" ? Promise.resolve(nextCount) : syncManager.getQueueCount(),
       ]);
 
@@ -37,20 +37,21 @@ export const OfflineBanner: React.FC = () => {
       }).start();
     };
 
-    void checkStatus();
+    const enteringAppSurface = !pathname.startsWith("/auth");
+    void checkStatus(undefined, enteringAppSurface);
     const unsubscribe = syncManager.subscribe((count) => {
       void checkStatus(count);
     });
     const appStateSubscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        void checkStatus();
+        void checkStatus(undefined, true);
       }
     });
     return () => {
       unsubscribe();
       appStateSubscription.remove();
     };
-  }, [fadeAnim]);
+  }, [fadeAnim, pathname]);
 
   // Hide banner on Auth screens - Must be after all hooks
   if (pathname.startsWith("/auth")) {

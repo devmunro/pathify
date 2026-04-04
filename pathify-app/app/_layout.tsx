@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 import { Slot } from "expo-router";
+import { View, StyleSheet } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
+import { StatusBar } from "expo-status-bar";
+import * as SystemUI from "expo-system-ui";
 import { 
   useFonts,
   Epilogue_400Regular,
@@ -16,6 +19,7 @@ import { ToastProvider } from "../components/ToastProvider";
 import { AuthProvider } from "../context/AuthContext";
 import { HikeProvider } from "../context/HikeContext";
 import { OfflineBanner } from "../components/OfflineBanner";
+import { THEME } from "../constants/Theme";
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -35,20 +39,34 @@ export default function RootLayout() {
     }
   }, [loaded, error]);
 
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(THEME.surface);
+  }, []);
+
   if (!loaded && !error) {
     return null;
   }
 
   return (
     <SafeAreaProvider>
-      <AuthProvider>
-        <HikeProvider>
-          <ToastProvider>
-            <OfflineBanner />
-            <Slot />
-          </ToastProvider>
-        </HikeProvider>
-      </AuthProvider>
+      <View style={styles.appShell}>
+        <StatusBar style="dark" backgroundColor={THEME.surface} />
+        <AuthProvider>
+          <HikeProvider>
+            <ToastProvider>
+              <OfflineBanner />
+              <Slot />
+            </ToastProvider>
+          </HikeProvider>
+        </AuthProvider>
+      </View>
     </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  appShell: {
+    flex: 1,
+    backgroundColor: THEME.surface,
+  },
+});
