@@ -27,6 +27,7 @@ import { NearbyHikesList } from "../../components/home/NearbyHikesList";
 import { HomeSkeleton } from "../../components/home/HomeSkeleton";
 import { ErrorState } from "../../components/common/ErrorState";
 import type { HikeSummary } from "@/types/domain";
+import { refreshAppState } from "../../utils/appRefresh";
 
 /**
  * Home Screen component.
@@ -69,6 +70,11 @@ export default function Home() {
     return <HomeSkeleton />;
   }
 
+  const handleRefresh = async () => {
+    await refreshAppState();
+    await loadData(true);
+  };
+
   if (error && !user && !featuredHike) {
     return (
       <ErrorState 
@@ -86,7 +92,9 @@ export default function Home() {
       refreshControl={
         <RefreshControl 
           refreshing={refreshing} 
-          onRefresh={() => loadData(true)} 
+          onRefresh={() => {
+            void handleRefresh();
+          }} 
           tintColor={THEME.primary}
         />
       }

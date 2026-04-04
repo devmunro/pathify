@@ -22,6 +22,8 @@ import { HomeHeader } from "../../components/home/HomeHeader";
 import { ErrorState } from "../../components/common/ErrorState";
 import { PathifyError } from "../../utils/api";
 import type { HikeSummary, SavedHike } from "@/types/domain";
+import { logger } from "@/utils/logger";
+import { refreshAppState } from "../../utils/appRefresh";
 
 const { width } = Dimensions.get("window");
 
@@ -41,6 +43,15 @@ export default function FavoriteRoutesScreen() {
   const isFocused = useIsFocused();
   const { showToast } = useToast();
 
+  const shapeSavedHikes = (items: HikeSummary[], savedType: SavedHike["savedType"]): SavedHike[] =>
+    items
+      .map((h) => ({
+        ...h,
+        created_at: h.created_at ?? new Date().toISOString(),
+        savedType,
+      }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
   const loadData = async (forceRefresh = false) => {
     try {
       // If we already have data for the active tab and it's not a force refresh, skip
@@ -53,32 +64,54 @@ export default function FavoriteRoutesScreen() {
       if (forceRefresh) {
         setRefreshing(true);
       } else {
-        setLoading(true);
+        const [cachedPlanned, cachedFaves] = await Promise.all([
+          hasLoadedPlanned ? Promise.resolve(null) : api.cache.get<HikeSummary[]>("/hike/user-planned"),
+          hasLoadedFaved ? Promise.resolve(null) : api.cache.get<HikeSummary[]>("/users/faves"),
+        ]);
+
+        let warmedFromCache = false;
+        if (cachedPlanned && cachedPlanned.length > 0) {
+          setPlannedHikes(shapeSavedHikes(cachedPlanned, "planned"));
+          setHasLoadedPlanned(true);
+          warmedFromCache = true;
+        }
+        if (cachedFaves && cachedFaves.length > 0) {
+          setFavedHikes(shapeSavedHikes(cachedFaves, "faved"));
+          setHasLoadedFaved(true);
+          warmedFromCache = true;
+        }
+
+        if (!warmedFromCache) {
+          setLoading(true);
+        }
       }
-      
-      if (activeTab === "favorites") {
-        // 1. Fetch Faved Editor Hikes
-        const faves = await api.users.getFaves();
-        const favedItems: SavedHike[] = faves.map((h: HikeSummary) => ({
-          ...h,
-          created_at: h.created_at ?? new Date().toISOString(),
-          savedType: "faved",
-        }));
-        setFavedHikes(favedItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+
+      if (forceRefresh || (!hasLoadedPlanned && !hasLoadedFaved)) {
+        const [userPlanned, faves] = await Promise.all([
+          api.hikes.getUserPlanned(),
+          api.users.getFaves(),
+        ]);
+        setPlannedHikes(shapeSavedHikes(userPlanned, "planned"));
+        setFavedHikes(shapeSavedHikes(faves, "faved"));
+        setHasLoadedPlanned(true);
         setHasLoadedFaved(true);
-      } else {
-        // 2. Fetch User-Planned Hikes (Saved)
+        return;
+      }
+
+      if (activeTab === "favorites" && !hasLoadedFaved) {
+        const faves = await api.users.getFaves();
+        setFavedHikes(shapeSavedHikes(faves, "faved"));
+        setHasLoadedFaved(true);
+        return;
+      }
+
+      if (activeTab === "saved" && !hasLoadedPlanned) {
         const userPlanned = await api.hikes.getUserPlanned();
-        const plannedItems: SavedHike[] = userPlanned.map((h: HikeSummary) => ({
-          ...h,
-          created_at: h.created_at ?? new Date().toISOString(),
-          savedType: "planned",
-        }));
-        setPlannedHikes(plannedItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+        setPlannedHikes(shapeSavedHikes(userPlanned, "planned"));
         setHasLoadedPlanned(true);
       }
     } catch (e) {
-      console.error("Failed to load saved routes:", e);
+      logger.warn("Failed to load saved routes", e);
       const routeError =
         e instanceof PathifyError
           ? e
@@ -96,6 +129,11 @@ export default function FavoriteRoutesScreen() {
   useEffect(() => {
     if (isFocused) loadData();
   }, [isFocused, activeTab]);
+
+  const handleRefresh = async () => {
+    await refreshAppState();
+    await loadData(true);
+  };
 
   const currentHikes = activeTab === "saved" ? plannedHikes : favedHikes;
 
@@ -152,7 +190,7 @@ export default function FavoriteRoutesScreen() {
       loadData(true); 
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {
-      console.error("Failed to toggle fave:", e);
+      logger.warn("Failed to toggle favorite from saved routes", e);
       showToast("Could not update favorites", "error");
     }
   };
@@ -176,7 +214,7 @@ export default function FavoriteRoutesScreen() {
             }
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           } catch (e) {
-            console.error("Failed to delete route:", e);
+            logger.warn("Failed to delete planned route", e);
             showToast("Could not delete route", "error");
             // Revert optimistic update on failure
             loadData(true);
@@ -276,10 +314,10 @@ export default function FavoriteRoutesScreen() {
           keyExtractor={item => item.id}
           contentContainerStyle={styles.list}
           refreshControl={
-            <RefreshControl
+          <RefreshControl
               refreshing={refreshing}
               onRefresh={() => {
-                void loadData(true);
+                void handleRefresh();
               }}
               tintColor={THEME.primary}
             />

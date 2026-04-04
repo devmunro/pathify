@@ -20,6 +20,8 @@ import { api } from "../../utils/api";
 import { PathifyError } from "../../utils/api";
 import { THEME } from "@/constants/Theme";
 import type { ActivityFeed, ActivityItem } from "@/types/domain";
+import { logger } from "@/utils/logger";
+import { refreshAppState } from "../../utils/appRefresh";
 
 /**
  * Activity Feed screen.
@@ -32,23 +34,40 @@ export default function ActivityScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<PathifyError | null>(null);
 
+  const applyFeed = React.useCallback((data: ActivityFeed) => {
+    setItems(data.items);
+    setStats({
+      total_hikes: data.total_hikes,
+      total_miles: data.total_miles,
+      total_elevation: data.total_elevation,
+    });
+  }, []);
+
+  const loadCachedData = React.useCallback(async () => {
+    const cached = await api.cache.get<ActivityFeed>("/hike/activity");
+    if (cached) {
+      applyFeed(cached);
+      setLoading(false);
+      return true;
+    }
+    return false;
+  }, [applyFeed]);
+
   const loadData = async (isManualRefresh = false) => {
     try {
       setError(null);
       if (isManualRefresh) {
         setRefreshing(true);
       } else {
-        setLoading(true);
+        const usedCache = await loadCachedData();
+        if (!usedCache) {
+          setLoading(true);
+        }
       }
       const data = await api.hikes.getActivity();
-      setItems(data.items);
-      setStats({
-        total_hikes: data.total_hikes,
-        total_miles: data.total_miles,
-        total_elevation: data.total_elevation,
-      });
+      applyFeed(data);
     } catch (e) {
-      console.error("Failed to load activity:", e);
+      logger.warn("Failed to load activity feed", e);
       const activityError =
         e instanceof PathifyError
           ? e
@@ -65,6 +84,11 @@ export default function ActivityScreen() {
       loadData();
     }, [])
   );
+
+  const handleRefresh = async () => {
+    await refreshAppState();
+    await loadData(true);
+  };
 
   if (loading && items.length === 0) {
     return <ActivitySkeleton />;
@@ -108,7 +132,7 @@ export default function ActivityScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
-              void loadData(true);
+              void handleRefresh();
             }}
             tintColor={THEME.primary}
           />

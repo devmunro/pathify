@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Linking, ScrollView } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Linking, ScrollView, RefreshControl } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { syncManager } from "../../utils/syncManager";
@@ -9,12 +9,14 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "../../context/AuthContext";
 import { logger } from "../../utils/logger";
 import { checkBackendReachability } from "../../utils/reachability";
+import { refreshAppState } from "../../utils/appRefresh";
 
 export default function SettingsScreen() {
   const router = useRouter();
   const { logout, user } = useAuth();
   const [pendingCount, setPendingCount] = React.useState(0);
   const [syncing, setSyncing] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
   const { showToast } = useToast();
   const privacyPolicyUrl = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL?.trim();
   const termsUrl = process.env.EXPO_PUBLIC_TERMS_URL?.trim();
@@ -101,8 +103,31 @@ export default function SettingsScreen() {
     await Linking.openURL(url);
   };
 
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshAppState();
+      await Promise.all([checkSyncQueue(), loadSettings()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            void handleRefresh();
+          }}
+          tintColor={THEME.primary}
+        />
+      }
+    >
       <View style={styles.header}>
         <View style={styles.avatarContainer}>
           <Ionicons name="settings-outline" size={100} color={THEME.primary} />
@@ -222,6 +247,17 @@ export default function SettingsScreen() {
             </View>
           </View>
         </View>
+
+        <TouchableOpacity
+          style={styles.menuItem}
+          onPress={() => {
+            void Linking.openSettings();
+          }}
+        >
+          <Ionicons name="locate-outline" size={24} color={THEME.on_surface} />
+          <Text style={styles.menuText}>Manage Location Permissions</Text>
+          <Ionicons name="open-outline" size={18} color={THEME.text_dim} />
+        </TouchableOpacity>
 
         <TouchableOpacity
           style={styles.menuItem}
