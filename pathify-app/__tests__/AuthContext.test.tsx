@@ -1,10 +1,12 @@
 import React from "react";
 import { Text } from "react-native";
 import { render, waitFor } from "@testing-library/react-native";
+import * as SecureStore from "expo-secure-store";
 
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { persistSession } from "@/utils/authStorage";
 import { api, PathifyError } from "@/utils/api";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const readText = (node: { props: { children: unknown } }) => String(node.props.children);
 
@@ -68,5 +70,8 @@ describe("AuthContext", () => {
       expect(readText(screen.getByTestId("authenticated"))).toBe("false");
       expect(readText(screen.getByTestId("email"))).toBe("none");
     });
+
+    await expect(SecureStore.getItemAsync("user_token")).resolves.toBeNull();
+    await expect(AsyncStorage.getItem("user_info")).resolves.toBeNull();
   });
 });

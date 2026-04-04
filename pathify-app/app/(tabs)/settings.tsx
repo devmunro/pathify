@@ -7,6 +7,7 @@ import { useToast } from "../../components/ToastProvider";
 import { useFocusEffect, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "../../context/AuthContext";
+import { logger } from "../../utils/logger";
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -78,7 +79,7 @@ export default function SettingsScreen() {
       router.dismissAll();
       router.replace("/");
     } catch (e) {
-      console.error("Logout failed:", e);
+      logger.error("Logout failed", e);
       showToast("Logout failed", "error");
     }
   };

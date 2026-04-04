@@ -26,7 +26,8 @@ jest.mock("expo-secure-store", () => ({
 }));
 
 jest.mock("expo-router", () => ({
-  useRouter: jest.fn(() => ({ replace: jest.fn(), push: jest.fn() })),
+  useRouter: jest.fn(() => ({ replace: jest.fn(), push: jest.fn(), dismissAll: jest.fn() })),
+  useFocusEffect: jest.fn((callback: () => void) => callback()),
 }));
 
 beforeEach(() => {
