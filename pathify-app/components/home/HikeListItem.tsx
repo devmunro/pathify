@@ -3,11 +3,12 @@ import { View, Text, TouchableOpacity, StyleSheet, Image } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { getDistance } from "../../utils/geo";
+import type { HikeSummary, UserCoordinates } from "@/types/domain";
 
 interface HikeListItemProps {
-  trail: any;
+  trail: HikeSummary;
   index: number;
-  userCoords?: { latitude: number; longitude: number } | null;
+  userCoords?: UserCoordinates | null;
   toggleFave: (id: string) => void;
   isFaved: (id: string) => boolean;
   isOffline?: boolean;

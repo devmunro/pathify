@@ -8,14 +8,15 @@ import {
   Text, 
   Pressable, 
   Alert, 
-  ActivityIndicator, 
   StyleSheet,
   Platform
 } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "../../utils/api";
+import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
 import { THEME } from "@/constants/Theme";
+import { useAuth } from "@/context/AuthContext";
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -28,9 +29,10 @@ const ANDROID_REDIRECT_URI = `${ANDROID_PACKAGE_NAME}:/oauthredirect`;
  */
 export default function LoginScreen() {
   const router = useRouter();
+  const { completeLogin, isAuthenticated, isHydrating } = useAuth();
   const [loading, setLoading] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState("Preparing your trailhead...");
-  const devLoginEnabled = process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
+  const devLoginEnabled = __DEV__ && process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
   const isExpoGo = Constants.executionEnvironment === "storeClient";
   const redirectUri =
     Platform.OS === "android"
@@ -51,6 +53,7 @@ export default function LoginScreen() {
         setLoadingLabel("Finishing your Google sign-in...");
         setLoading(true);
         await api.auth.loginWithGoogle(idToken);
+        await completeLogin();
         setLoadingLabel("Opening your routes...");
         router.replace("/(tabs)/home");
       } catch (e: any) {
@@ -94,7 +97,13 @@ export default function LoginScreen() {
       console.log("[AUTH] Google auth error response:", response);
       Alert.alert("Google Login Error", details);
     }
-  }, [response, request, router]);
+  }, [completeLogin, request, response, router]);
+
+  useEffect(() => {
+    if (!isHydrating && isAuthenticated && !loading) {
+      router.replace("/(tabs)/home");
+    }
+  }, [isAuthenticated, isHydrating, loading, router]);
 
   const handleGooglePress = async () => {
     if (Platform.OS === "android" && isExpoGo) {
@@ -114,37 +123,22 @@ export default function LoginScreen() {
       setLoadingLabel("Launching dev session...");
       setLoading(true);
       await api.auth.loginDev("tester@pathify.com");
+      await completeLogin();
       setLoadingLabel("Opening your routes...");
       router.replace("/(tabs)/home");
     } catch (e: any) {
-      const url = process.env.EXPO_PUBLIC_API_URL || "http://10.0.2.2:8000";
+      const url = process.env.EXPO_PUBLIC_API_URL || (__DEV__ ? "http://10.0.2.2:8000" : "missing");
       Alert.alert("Dev Login Error", `${e.message}\n\nApp is hitting: ${url}`);
     } finally {
       setLoading(false);
     }
   };
 
-  if (loading) {
+  if (loading || isHydrating) {
     return (
-      <View style={styles.loadingScreen}>
-        <View style={styles.loadingOrbPrimary} />
-        <View style={styles.loadingOrbSecondary} />
-        <View style={styles.loadingCard}>
-          <View style={styles.loadingBadge}>
-            <Ionicons name="trail-sign-outline" size={18} color={THEME.primary_fixed} />
-            <Text style={styles.loadingBadgeText}>Pathify Access</Text>
-          </View>
-          <Text style={styles.loadingTitle}>Heading back to the trail</Text>
-          <Text style={styles.loadingCopy}>{loadingLabel}</Text>
-          <View style={styles.loadingMeterTrack}>
-            <View style={styles.loadingMeterFill} />
-          </View>
-          <View style={styles.loadingFooter}>
-            <ActivityIndicator size="small" color={THEME.primary_fixed} />
-            <Text style={styles.loadingHint}>Securing your profile and syncing your next adventure.</Text>
-          </View>
-        </View>
-      </View>
+      <AuthLoadingScreen
+        label={isHydrating ? "Restoring your Pathify session..." : loadingLabel}
+      />
     );
   }
 
@@ -212,104 +206,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: THEME.surface,
     paddingHorizontal: 24,
-  },
-  loadingScreen: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: THEME.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 24,
-    zIndex: 20,
-  },
-  loadingOrbPrimary: {
-    position: "absolute",
-    top: "18%",
-    right: -32,
-    width: 180,
-    height: 180,
-    borderRadius: 90,
-    backgroundColor: THEME.primary_fixed,
-    opacity: 0.45,
-  },
-  loadingOrbSecondary: {
-    position: "absolute",
-    bottom: "14%",
-    left: -48,
-    width: 210,
-    height: 210,
-    borderRadius: 105,
-    backgroundColor: THEME.secondary_fixed,
-    opacity: 0.65,
-  },
-  loadingCard: {
-    width: "100%",
-    maxWidth: 360,
-    backgroundColor: THEME.primary,
-    borderRadius: 18,
-    paddingHorizontal: 24,
-    paddingVertical: 28,
-    shadowColor: "#000",
-    shadowOpacity: 0.18,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 8,
-  },
-  loadingBadge: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: THEME.primary_container,
-    borderRadius: THEME.radius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 20,
-  },
-  loadingBadgeText: {
-    color: THEME.primary_fixed,
-    fontFamily: THEME.fonts.title,
-    fontSize: 13,
-  },
-  loadingTitle: {
-    color: THEME.on_primary,
-    fontFamily: THEME.fonts.display,
-    fontSize: 30,
-    lineHeight: 34,
-    letterSpacing: -1,
-  },
-  loadingCopy: {
-    color: "rgba(251, 249, 241, 0.82)",
-    fontFamily: THEME.fonts.body,
-    fontSize: 15,
-    lineHeight: 22,
-    marginTop: 12,
-  },
-  loadingMeterTrack: {
-    width: "100%",
-    height: 10,
-    borderRadius: THEME.radius.md,
-    backgroundColor: "rgba(251, 249, 241, 0.14)",
-    marginTop: 24,
-    overflow: "hidden",
-  },
-  loadingMeterFill: {
-    width: "72%",
-    height: "100%",
-    borderRadius: THEME.radius.md,
-    backgroundColor: THEME.primary_fixed,
-  },
-  loadingFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    marginTop: 18,
-  },
-  loadingHint: {
-    flex: 1,
-    color: "rgba(251, 249, 241, 0.72)",
-    fontFamily: THEME.fonts.body,
-    fontSize: 13,
-    lineHeight: 18,
   },
   header: {
     marginBottom: 40,

@@ -10,9 +10,10 @@ import {
   metersToFeet, 
   getDifficultyInfo 
 } from "../../utils/geo";
+import type { ActivityItem } from "@/types/domain";
 
 interface JourneyCardProps {
-  item: any;
+  item: ActivityItem;
 }
 
 /**

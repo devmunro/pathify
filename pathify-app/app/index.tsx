@@ -1,32 +1,26 @@
 import { useEffect } from "react";
 import { useRouter } from "expo-router";
-import { View, ActivityIndicator, StyleSheet } from "react-native";
-import { THEME } from "@/constants/Theme";
+import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
+import { useAuth } from "@/context/AuthContext";
 
 export default function Index() {
   const router = useRouter();
+  const { isAuthenticated, isHydrating } = useAuth();
 
   useEffect(() => {
+    if (isHydrating) {
+      return;
+    }
+
     // small delay to ensure layout mounted
     const timer = setTimeout(() => {
-      router.replace("/auth/signin"); // go directly to Sign-In
+      router.replace(isAuthenticated ? "/(tabs)/home" : "/auth/signin");
     }, 50);
 
     return () => clearTimeout(timer);
-  }, []);
+  }, [isAuthenticated, isHydrating, router]);
 
   return (
-    <View style={styles.container}>
-      <ActivityIndicator size="large" color={THEME.primary} />
-    </View>
+    <AuthLoadingScreen label="Restoring your Pathify session..." />
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: THEME.surface,
-  },
-});

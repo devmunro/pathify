@@ -2,10 +2,11 @@ import React from "react";
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { THEME } from "@/constants/Theme";
 import { HikeListItem } from "./HikeListItem";
+import type { HikeSummary, UserCoordinates } from "@/types/domain";
 
 interface NearbyHikesListProps {
-  nearbyHikes: any[];
-  userCoords?: { latitude: number; longitude: number } | null;
+  nearbyHikes: HikeSummary[];
+  userCoords?: UserCoordinates | null;
   locationPermitted: boolean;
   toggleFave: (id: string) => void;
   isFaved: (id: string) => boolean;

@@ -1,26 +1,26 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect } from "expo-router";
 import { api, PathifyError } from "../utils/api";
 import { useToast } from "../components/ToastProvider";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { HikeSummary, UserCoordinates, UserProfile } from "@/types/domain";
 
 /**
  * Hook for managing and fetching data displayed on the Home screen.
  * Handles user profile, featured hikes, nearby hikes, and location permissions.
  */
 export function useHomeData() {
-  const [user, setUser] = useState<any>(null);
-  const [featuredHike, setFeaturedHike] = useState<any>(null);
-  const [nearbyHikes, setNearbyHikes] = useState<any[]>([]);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [featuredHike, setFeaturedHike] = useState<HikeSummary | null>(null);
+  const [nearbyHikes, setNearbyHikes] = useState<HikeSummary[]>([]);
   const lastFetchRef = useRef<number>(0);
-  const lastLocationRef = useRef<{lat: number, lng: number} | null>(null);
+  const lastLocationRef = useRef<{ lat: number; lng: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<PathifyError | null>(null);
   const [locationPermitted, setLocationPermitted] = useState(false);
-  const [userCoords, setUserCoords] = useState<any>(null);
+  const [userCoords, setUserCoords] = useState<UserCoordinates | null>(null);
   const [isStale, setIsStale] = useState(false);
   const { showToast } = useToast();
 
@@ -53,7 +53,7 @@ export function useHomeData() {
       
       // 1. Load User Info
       const cachedUser = await AsyncStorage.getItem("user_info");
-      if (cachedUser) setUser(JSON.parse(cachedUser));
+      if (cachedUser) setUser(JSON.parse(cachedUser) as UserProfile);
 
       // 2. Load Cached Featured Hike
       const cachedFeatured = await AsyncStorage.getItem(`${CACHE_PREFIX}/editor/featured`);
@@ -69,7 +69,7 @@ export function useHomeData() {
         const cachedNearby = await AsyncStorage.getItem(nearbyKey);
         if (cachedNearby) {
           const { data } = JSON.parse(cachedNearby);
-          if (data) setNearbyHikes(data);
+          if (data) setNearbyHikes(data as HikeSummary[]);
         }
       }
     } catch (e) {
@@ -94,7 +94,7 @@ export function useHomeData() {
 
       // 2. Independent Fetch: Featured Hikes
       try {
-        const { data: featured, fromCache: featuredStale } = await api.get("/editor/featured");
+        const { data: featured, fromCache: featuredStale } = await api.get<HikeSummary[]>("/editor/featured");
         if (featured && featured.length > 0) {
           setFeaturedHike(featured[0]);
         }
@@ -108,7 +108,9 @@ export function useHomeData() {
         const coords = await requestLocationPermission();
         if (coords) {
           setUserCoords(coords);
-          const { data: nearby, fromCache: nearbyStale } = await api.get(`/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`);
+          const { data: nearby, fromCache: nearbyStale } = await api.get<HikeSummary[]>(
+            `/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`
+          );
           if (nearby) setNearbyHikes(nearby);
           if (nearbyStale) setIsStale(true);
         }
@@ -117,7 +119,7 @@ export function useHomeData() {
       }
 
       lastFetchRef.current = Date.now();
-    } catch (err: any) {
+    } catch (err) {
       console.error("Critical error in loadData:", err);
       // Only set error if we have NO data at all
       if (!user && !featuredHike) {
@@ -129,7 +131,7 @@ export function useHomeData() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [featuredHike, showToast, user]);
 
   useEffect(() => {
      loadInitialData();
@@ -138,7 +140,17 @@ export function useHomeData() {
 
   const toggleFave = async (hikeId: string) => {
     try {
-      await api.users.fave(hikeId);
+      const result = await api.users.fave(hikeId);
+      if ("queued" in result && result.queued) {
+        showToast("Favorite update queued", "info");
+        return;
+      }
+
+      if (!user) {
+        showToast("Favorite updated", "success");
+        return;
+      }
+
       // Update local state to reflect fave
       const updatedUser = { ...user };
       const faves = updatedUser.faved_hike_ids || [];
@@ -157,7 +169,7 @@ export function useHomeData() {
   };
 
   const isFaved = (hikeId: string) => {
-    return user?.faved_hike_ids?.includes(hikeId);
+    return user?.faved_hike_ids?.includes(hikeId) ?? false;
   };
 
   return {

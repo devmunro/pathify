@@ -26,6 +26,7 @@ import { FeaturedHikeCard } from "../../components/home/FeaturedHikeCard";
 import { NearbyHikesList } from "../../components/home/NearbyHikesList";
 import { HomeSkeleton } from "../../components/home/HomeSkeleton";
 import { ErrorState } from "../../components/common/ErrorState";
+import type { HikeSummary } from "@/types/domain";
 
 /**
  * Home Screen component.
@@ -47,7 +48,7 @@ export default function Home() {
     isStale
   } = useHomeData();
 
-  const startFeaturedHike = (trail: any) => {
+  const startFeaturedHike = (trail: HikeSummary) => {
     if (!trail || !trail.path || trail.path.length === 0) return;
     
     // Extract start point for centering

@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Linking, ScrollView } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { syncManager } from "../../utils/syncManager";
@@ -7,12 +7,16 @@ import { useToast } from "../../components/ToastProvider";
 import { useFocusEffect, useRouter } from "expo-router";
 import { api } from "../../utils/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAuth } from "../../context/AuthContext";
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { logout, user } = useAuth();
   const [pendingCount, setPendingCount] = React.useState(0);
   const [syncing, setSyncing] = React.useState(false);
   const { showToast } = useToast();
+  const privacyPolicyUrl = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL?.trim();
+  const termsUrl = process.env.EXPO_PUBLIC_TERMS_URL?.trim();
 
   const loadSettings = async () => {
     // Other settings loads could go here
@@ -72,6 +76,7 @@ export default function SettingsScreen() {
   const handleLogout = async () => {
     try {
       await api.auth.logout();
+      await logout();
       router.replace("/auth/signin");
     } catch (e) {
       showToast("Logout failed", "error");
@@ -89,9 +94,23 @@ export default function SettingsScreen() {
     }
   };
 
+  const openExternalLink = async (url: string | undefined, fallbackLabel: string) => {
+    if (!url) {
+      showToast(`${fallbackLabel} URL is not configured yet`, "info");
+      return;
+    }
+
+    const supported = await Linking.canOpenURL(url);
+    if (!supported) {
+      showToast(`Could not open ${fallbackLabel.toLowerCase()}`, "error");
+      return;
+    }
+
+    await Linking.openURL(url);
+  };
 
   return (
-    <View style={styles.container}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <View style={styles.header}>
         <View style={styles.avatarContainer}>
           <Ionicons name="settings-outline" size={100} color={THEME.primary} />
@@ -101,6 +120,34 @@ export default function SettingsScreen() {
       </View>
 
       <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Account</Text>
+
+        <View style={styles.infoCard}>
+          <View style={styles.infoRow}>
+            <Ionicons name="person-circle-outline" size={22} color={THEME.primary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Signed in as</Text>
+              <Text style={styles.infoValue}>{user?.email ?? "Unknown account"}</Text>
+            </View>
+          </View>
+          <View style={styles.infoDivider} />
+          <View style={styles.infoRow}>
+            <Ionicons name="shield-checkmark-outline" size={22} color={THEME.secondary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Session status</Text>
+              <Text style={styles.infoValue}>Secure session active on this device</Text>
+            </View>
+          </View>
+          <View style={styles.infoDivider} />
+          <View style={styles.infoRow}>
+            <Ionicons name="logo-google" size={20} color={THEME.primary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Sign-in method</Text>
+              <Text style={styles.infoValue}>Google account access</Text>
+            </View>
+          </View>
+        </View>
+
         {pendingCount > 0 && (
           <View style={[styles.menuItem, styles.syncItem]}>
             <TouchableOpacity 
@@ -147,21 +194,82 @@ export default function SettingsScreen() {
           <Ionicons name="trash-outline" size={24} color={THEME.on_surface} />
           <Text style={styles.menuText}>Clear Cache</Text>
         </TouchableOpacity>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Privacy & Permissions</Text>
+
+        <View style={styles.infoCard}>
+          <View style={styles.infoRowTop}>
+            <Ionicons name="location-outline" size={22} color={THEME.primary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Location access</Text>
+              <Text style={styles.infoCopy}>
+                Pathify uses your location to center the map, find nearby hikes, and record your route while you are on the move.
+              </Text>
+            </View>
+          </View>
+          <View style={styles.infoDivider} />
+          <View style={styles.infoRowTop}>
+            <Ionicons name="navigate-circle-outline" size={22} color={THEME.secondary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Background location</Text>
+              <Text style={styles.infoCopy}>
+                Background access is only there so long hikes can keep tracking accurately if you lock the screen or switch apps.
+              </Text>
+            </View>
+          </View>
+          <View style={styles.infoDivider} />
+          <View style={styles.infoRowTop}>
+            <Ionicons name="cloud-upload-outline" size={22} color={THEME.primary} />
+            <View style={styles.infoBody}>
+              <Text style={styles.infoLabel}>Sync behavior</Text>
+              <Text style={styles.infoCopy}>
+                Recorded hikes, saved routes, and favorites sync to your Pathify account when you are online. Pending offline items stay on this device until they upload.
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <TouchableOpacity
+          style={styles.menuItem}
+          onPress={() => {
+            void openExternalLink(privacyPolicyUrl, "Privacy Policy");
+          }}
+        >
+          <Ionicons name="document-text-outline" size={24} color={THEME.on_surface} />
+          <Text style={styles.menuText}>Privacy Policy</Text>
+          <Ionicons name="open-outline" size={18} color={THEME.text_dim} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.menuItem}
+          onPress={() => {
+            void openExternalLink(termsUrl, "Terms");
+          }}
+        >
+          <Ionicons name="document-outline" size={24} color={THEME.on_surface} />
+          <Text style={styles.menuText}>Terms of Use</Text>
+          <Ionicons name="open-outline" size={18} color={THEME.text_dim} />
+        </TouchableOpacity>
 
         <TouchableOpacity style={[styles.menuItem, { marginTop: 20, borderBottomWidth: 0 }]} onPress={handleLogout}>
           <Ionicons name="log-out-outline" size={24} color={THEME.error} />
           <Text style={[styles.menuText, { color: THEME.error }]}>Log Out</Text>
         </TouchableOpacity>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { 
     flex: 1, 
-    backgroundColor: THEME.surface, 
-    paddingTop: 80 
+    backgroundColor: THEME.surface,
+  },
+  content: {
+    paddingTop: 80,
+    paddingBottom: 120,
   },
   header: { 
     alignItems: "center", 
@@ -182,7 +290,8 @@ const styles = StyleSheet.create({
     marginTop: 5 
   },
   section: { 
-    paddingHorizontal: 24 
+    paddingHorizontal: 24,
+    marginBottom: 24,
   },
   sectionTitle: {
     fontFamily: THEME.fonts.title,
@@ -199,14 +308,63 @@ const styles = StyleSheet.create({
     alignItems: "center", 
     paddingVertical: 18, 
     borderBottomWidth: 1, 
-    borderBottomColor: THEME.surface_container 
+    borderBottomColor: THEME.surface_container,
+    justifyContent: "space-between",
   },
   menuText: { 
     fontFamily: THEME.fonts.title,
     fontSize: 16, 
     fontWeight: "600", 
     color: THEME.on_surface, 
-    marginLeft: 15 
+    marginLeft: 15,
+    flex: 1,
+  },
+  infoCard: {
+    backgroundColor: THEME.surface_container_low,
+    borderRadius: THEME.radius.lg,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: THEME.outline_low,
+  },
+  infoRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  infoRowTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  infoBody: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  infoLabel: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 13,
+    textTransform: "uppercase",
+    letterSpacing: 0.8,
+    color: THEME.text_dim,
+  },
+  infoValue: {
+    fontFamily: THEME.fonts.body,
+    fontSize: 15,
+    lineHeight: 22,
+    color: THEME.on_surface,
+    marginTop: 4,
+  },
+  infoCopy: {
+    fontFamily: THEME.fonts.body,
+    fontSize: 14,
+    lineHeight: 21,
+    color: THEME.on_surface,
+    marginTop: 4,
+  },
+  infoDivider: {
+    height: 1,
+    backgroundColor: THEME.outline_low,
+    marginVertical: 14,
   },
   syncItem: {
     backgroundColor: THEME.surface_container_low,
