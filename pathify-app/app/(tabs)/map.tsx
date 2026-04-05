@@ -280,6 +280,7 @@ export default function MapScreen() {
         ref={mapRef}
         style={styles.map}
         styleURL={mapStyle}
+        surfaceView={false}
         logoEnabled={false}
         attributionEnabled={false}
         compassEnabled={false}
