@@ -6,26 +6,42 @@ import { syncManager } from "../utils/syncManager";
 import { checkBackendReachability } from "../utils/reachability";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter, usePathname } from "expo-router";
+import { useAuth } from "../context/AuthContext";
 
 /**
  * A notification banner that shows when there are pending items to sync or the device is offline.
  */
 export const OfflineBanner: React.FC = () => {
+  const { isAuthenticated, isHydrating } = useAuth();
   const [pendingCount, setPendingCount] = useState(0);
   const [isOffline, setIsOffline] = useState(false);
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const failedReachabilityChecks = useRef(0);
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
     const checkStatus = async (nextCount?: number, forceReachability = false) => {
+      if (isHydrating || !isAuthenticated) {
+        setPendingCount(0);
+        setIsOffline(false);
+        fadeAnim.setValue(0);
+        return;
+      }
+
       const [isBackendReachable, count] = await Promise.all([
         checkBackendReachability(forceReachability),
         typeof nextCount === "number" ? Promise.resolve(nextCount) : syncManager.getQueueCount(),
       ]);
 
-      const nextOffline = !isBackendReachable;
+      if (isBackendReachable) {
+        failedReachabilityChecks.current = 0;
+      } else {
+        failedReachabilityChecks.current += 1;
+      }
+
+      const nextOffline = failedReachabilityChecks.current >= 2;
       setPendingCount(count);
       setIsOffline(nextOffline);
 
@@ -51,10 +67,10 @@ export const OfflineBanner: React.FC = () => {
       unsubscribe();
       appStateSubscription.remove();
     };
-  }, [fadeAnim, pathname]);
+  }, [fadeAnim, isAuthenticated, isHydrating, pathname]);
 
   // Hide banner on Auth screens - Must be after all hooks
-  if (pathname.startsWith("/auth")) {
+  if (pathname.startsWith("/auth") || isHydrating || !isAuthenticated) {
     return null;
   }
 
