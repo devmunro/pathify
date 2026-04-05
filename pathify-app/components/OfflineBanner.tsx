@@ -17,9 +17,27 @@ export const OfflineBanner: React.FC = () => {
   const [isOffline, setIsOffline] = useState(false);
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const failedReachabilityChecks = useRef(0);
+  const offlineGraceUntil = useRef(0);
+  const wasAuthenticated = useRef(false);
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
+
+  useEffect(() => {
+    if (isAuthenticated && !wasAuthenticated.current) {
+      failedReachabilityChecks.current = 0;
+      offlineGraceUntil.current = Date.now() + 8_000;
+      setIsOffline(false);
+      fadeAnim.setValue(0);
+    }
+
+    if (!isAuthenticated) {
+      failedReachabilityChecks.current = 0;
+      offlineGraceUntil.current = 0;
+    }
+
+    wasAuthenticated.current = isAuthenticated;
+  }, [fadeAnim, isAuthenticated]);
 
   useEffect(() => {
     const checkStatus = async (nextCount?: number, forceReachability = false) => {
@@ -41,7 +59,8 @@ export const OfflineBanner: React.FC = () => {
         failedReachabilityChecks.current += 1;
       }
 
-      const nextOffline = failedReachabilityChecks.current >= 2;
+      const isWithinLoginGrace = Date.now() < offlineGraceUntil.current;
+      const nextOffline = !isWithinLoginGrace && failedReachabilityChecks.current >= 2;
       setPendingCount(count);
       setIsOffline(nextOffline);
 
