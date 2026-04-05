@@ -1,6 +1,7 @@
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.config import ACTIVITY_FEED_LIMIT, USER_PLANNED_ROUTES_LIMIT
 from db import db
 from schemas.activity import ActivityResponse
 from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
@@ -24,6 +25,19 @@ from utils.jwt_utils import get_current_user_record
 
 router = APIRouter()
 logger = get_logger(__name__)
+
+
+async def _count_collection(collection, query: dict) -> int:
+    if hasattr(collection, "count_documents"):
+        return await collection.count_documents(query)
+
+    cursor = collection.find(query)
+    docs = await cursor.to_list(length=None)
+    return len(docs)
+
+
+def _limit_cursor(cursor, limit: int):
+    return cursor.limit(limit) if hasattr(cursor, "limit") else cursor
 
 
 @router.post("/hikes")
@@ -147,6 +161,13 @@ async def get_hike(hike_id: str, current_user=Depends(get_current_user_record)):
 @router.post("/user-planned", response_model=EditorHikeOut)
 async def create_user_planned_hike(hike_in: EditorHikeCreate, current_user=Depends(get_current_user_record)):
     try:
+        user_object_id = resolve_current_user_id(current_user)
+        existing_count = await _count_collection(db.user_routes, {"user_id": user_object_id})
+        if existing_count >= USER_PLANNED_ROUTES_LIMIT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"You can only save {USER_PLANNED_ROUTES_LIMIT} planned routes at a time",
+            )
         hike_doc = build_user_planned_document(hike_in, current_user)
         result = await db.user_routes.insert_one(hike_doc)
         hike_doc["id"] = str(result.inserted_id)
@@ -162,11 +183,14 @@ async def create_user_planned_hike(hike_in: EditorHikeCreate, current_user=Depen
 async def get_user_planned_hikes(current_user=Depends(get_current_user_record)):
     try:
         user_object_id = resolve_current_user_id(current_user)
-        hikes_cursor = db.user_routes.find({"user_id": user_object_id}).sort("created_at", -1)
+        hikes_cursor = _limit_cursor(
+            db.user_routes.find({"user_id": user_object_id}).sort("created_at", -1),
+            USER_PLANNED_ROUTES_LIMIT,
+        )
         hikes = []
         async for hike_doc in hikes_cursor:
             hikes.append(serialize_editor_hike(hike_doc))
-        return hikes
+        return hikes[:USER_PLANNED_ROUTES_LIMIT]
     except Exception as exc:
         log_route_exception(logger, "hikes.get_user_planned", exc)
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -192,11 +216,14 @@ async def delete_user_planned_hike(hike_id: str, current_user=Depends(get_curren
 async def get_activity_feed(current_user=Depends(get_current_user_record)):
     try:
         user_object_id = resolve_current_user_id(current_user)
-        recorded_cursor = db.hikes.find({"user_id": user_object_id}).sort("start_time", -1)
+        recorded_cursor = _limit_cursor(
+            db.hikes.find({"user_id": user_object_id}).sort("start_time", -1),
+            ACTIVITY_FEED_LIMIT,
+        )
         recorded_hikes = []
         async for hike_doc in recorded_cursor:
             recorded_hikes.append(serialize_activity_item(hike_doc))
-        return build_activity_response(recorded_hikes)
+        return build_activity_response(recorded_hikes[:ACTIVITY_FEED_LIMIT])
     except Exception as exc:
         log_route_exception(logger, "hikes.activity", exc)
         raise HTTPException(status_code=500, detail="Internal server error")

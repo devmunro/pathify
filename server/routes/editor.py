@@ -4,7 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
-from core.config import EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
+from core.config import EDITOR_NEARBY_LIMIT, EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
 from db import db
 from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
 from services.observability import get_logger, log_audit_event, log_route_exception
@@ -50,7 +50,7 @@ async def get_nearby_editor_hikes(lat: float, lng: float, radius_km: float = 100
                 }
             }
         }
-        hikes = await db.editor_routes.find(query).to_list(length=20)
+        hikes = await db.editor_routes.find(query).to_list(length=EDITOR_NEARBY_LIMIT)
         results = []
         for hike_doc in hikes:
             try:

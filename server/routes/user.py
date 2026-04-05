@@ -3,6 +3,7 @@ from typing import List
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.config import USER_FAVOURITES_LIMIT
 from db import db
 from schemas.editor_hike import EditorHikeOut
 from schemas.user import UserOut, UserUpdate
@@ -21,6 +22,10 @@ from utils.jwt_utils import get_current_user_record
 
 router = APIRouter()
 logger = get_logger(__name__)
+
+
+def _limit_cursor(cursor, limit: int):
+    return cursor.limit(limit) if hasattr(cursor, "limit") else cursor
 
 
 @router.get("/me", response_model=UserOut)
@@ -83,7 +88,14 @@ async def toggle_fave_hike(hike_id: str, current_user=Depends(get_current_user_r
         if not editor_hike:
             raise HTTPException(status_code=404, detail="Editor hike not found")
 
-        action, fave_ids = toggle_favourite_id(user_doc.get("faved_hike_ids", []), hike_id)
+        current_faves = user_doc.get("faved_hike_ids", [])
+        if hike_id not in current_faves and len(current_faves) >= USER_FAVOURITES_LIMIT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"You can only keep {USER_FAVOURITES_LIMIT} favorites at a time",
+            )
+
+        action, fave_ids = toggle_favourite_id(current_faves, hike_id)
         await db.users.update_one(
             {"_id": user_object_id},
             {"$set": {"faved_hike_ids": fave_ids}},
@@ -107,8 +119,12 @@ async def get_faved_hikes(current_user=Depends(get_current_user_record)):
         if not fave_ids:
             return []
 
-        hikes_cursor = db.editor_routes.find({"_id": {"$in": parse_favourite_object_ids(fave_ids)}})
-        return await serialize_faved_hikes(hikes_cursor)
+        hikes_cursor = _limit_cursor(
+            db.editor_routes.find({"_id": {"$in": parse_favourite_object_ids(fave_ids)}}),
+            USER_FAVOURITES_LIMIT,
+        )
+        hikes = await serialize_faved_hikes(hikes_cursor)
+        return hikes[:USER_FAVOURITES_LIMIT]
     except HTTPException:
         raise
     except Exception as exc:
