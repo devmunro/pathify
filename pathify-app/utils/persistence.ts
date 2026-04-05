@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { logger } from "./logger";
 
 const DRAFT_HIKE_KEY = "pathify_draft_hike";
 
@@ -23,7 +24,7 @@ export const saveHikeDraft = async (draft: HikeDraft) => {
     });
     await AsyncStorage.setItem(DRAFT_HIKE_KEY, jsonValue);
   } catch (e) {
-    console.error("[Persistence] Error saving hike draft:", e);
+    logger.error("Failed to save hike draft", e);
   }
 };
 
@@ -35,7 +36,7 @@ export const loadHikeDraft = async (): Promise<HikeDraft | null> => {
     const jsonValue = await AsyncStorage.getItem(DRAFT_HIKE_KEY);
     return jsonValue != null ? JSON.parse(jsonValue) : null;
   } catch (e) {
-    console.error("[Persistence] Error loading hike draft:", e);
+    logger.error("Failed to load hike draft", e);
     return null;
   }
 };
@@ -47,6 +48,6 @@ export const clearHikeDraft = async () => {
   try {
     await AsyncStorage.removeItem(DRAFT_HIKE_KEY);
   } catch (e) {
-    console.error("[Persistence] Error clearing hike draft:", e);
+    logger.error("Failed to clear hike draft", e);
   }
 };

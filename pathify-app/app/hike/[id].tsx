@@ -13,6 +13,7 @@ import {
 import { THEME } from '@/constants/Theme';
 import { offlineManager, getBoundsFromPath } from '../../utils/offlineMaps';
 import { useToast } from '../../components/ToastProvider';
+import { logger } from '@/utils/logger';
 
 const { width, height } = Dimensions.get("window");
 
@@ -30,7 +31,7 @@ export default function HikeDetails() {
         const found = await api.hikes.get(id as string);
         setHike(found);
       } catch (e) {
-        console.error("Failed to fetch hike details:", e);
+        logger.error("Failed to fetch hike details", e);
         showToast("Could not load hike details", "error");
       } finally {
         setLoading(false);

@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
 import { Share as RNShare, Alert } from "react-native";
+import { logger } from "@/utils/logger";
 
 /**
  * Hook for managing the hike recording process.
@@ -32,7 +33,7 @@ export function useHikeRecording() {
   /**
    * Starts a new hike recording after verifying location permissions.
    */
-  const startRecording = async () => {
+  const startRecording = async (initialPoint?: number[] | null) => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
@@ -49,9 +50,9 @@ export function useHikeRecording() {
       }
 
       setError(null);
-      contextStart();
+      contextStart(initialPoint);
     } catch (err) {
-      console.error("Failed to start recording:", err);
+      logger.error("Failed to start recording", err);
       setError("Failed to initialize GPS");
     }
   };
@@ -89,7 +90,7 @@ export function useHikeRecording() {
       const url = `https://www.google.com/maps/search/?api=1&query=${loc.coords.latitude},${loc.coords.longitude}`;
       await RNShare.share({ message: `SOS! My location is ${url}` });
     } catch (err) {
-      console.error("SOS failed:", err);
+      logger.error("SOS failed", err);
       Alert.alert("SOS Failed", "Could not retrieve GPS location for SOS.");
     }
   };

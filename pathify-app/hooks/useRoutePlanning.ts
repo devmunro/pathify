@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import Mapbox from "@rnmapbox/maps";
 import { getDistance, getEstimatedTime, smoothElevation } from "../utils/geo";
 import { useToast } from "../components/ToastProvider";
+import { logger } from "@/utils/logger";
 
 const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
 
@@ -50,7 +51,7 @@ export function useRoutePlanning(mapRef: React.RefObject<Mapbox.MapView | null>)
       const json = await response.json();
       if (json.routes && json.routes.length > 0) return json.routes[0].geometry.coordinates;
     } catch (e) { 
-      console.error(e); 
+      logger.error("Route planning request failed", e); 
     } finally { 
       setIsRouting(false); 
     }
@@ -85,13 +86,13 @@ export function useRoutePlanning(mapRef: React.RefObject<Mapbox.MapView | null>)
       try {
         const samples = newSegment.filter((_, i) => i % 5 === 0 || i === newSegment.length - 1);
         const elevations = await Promise.all(samples.map(async (c) => {
-          try {
-            return await mapRef.current?.queryTerrainElevation([c[0], c[1]]);
-          } catch (e) {
-            console.warn("Elevation missing for point:", c, e);
-            return null;
-          }
-        }));
+            try {
+              return await mapRef.current?.queryTerrainElevation([c[0], c[1]]);
+            } catch (e) {
+              logger.warn("Elevation missing for route point", { point: c, error: e });
+              return null;
+            }
+          }));
         
         const validElevations = elevations.filter(e => e !== null) as number[];
         
@@ -109,10 +110,10 @@ export function useRoutePlanning(mapRef: React.RefObject<Mapbox.MapView | null>)
             return next;
           });
         }
-      } catch (globalEleError) {
-        console.error("Failed to fetch elevation data:", globalEleError);
-        showToast("Terrain data still loading...", "info");
-      }
+        } catch (globalEleError) {
+          logger.error("Failed to fetch elevation data", globalEleError);
+          showToast("Terrain data still loading...", "info");
+        }
     }
   };
 

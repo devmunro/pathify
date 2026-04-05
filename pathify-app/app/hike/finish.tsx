@@ -10,6 +10,7 @@ import {
   formatDuration 
 } from '../../utils/geo';
 import { THEME } from '@/constants/Theme';
+import { logger } from '@/utils/logger';
 
 const { width, height } = Dimensions.get("window");
 
@@ -29,7 +30,30 @@ export default function FinishHike() {
   const distanceKm = (Number(params.distance) || 0) / 1000;
   const durationSec = Number(params.duration) || 0;
   const elevationGain = Number(params.elevation) || 0;
-  const path = JSON.parse(params.path as string || "[]");
+  const parsePath = () => {
+    try {
+      return JSON.parse((params.path as string) || "[]");
+    } catch (error) {
+      logger.error("Failed to parse recorded hike path", error);
+      return [];
+    }
+  };
+  const path = parsePath();
+  const parseStartTime = () => {
+    const raw = params.startTime;
+    if (!raw) {
+      return new Date();
+    }
+
+    const asNumber = Number(raw);
+    if (!Number.isNaN(asNumber) && asNumber > 0) {
+      return new Date(asNumber);
+    }
+
+    const parsed = new Date(String(raw));
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  };
+  const hikeStartDate = parseStartTime();
 
   const feet = metersToFeet(elevationGain);
   
@@ -49,7 +73,7 @@ export default function FinishHike() {
         lng,
         altitude: altitude || 0,
         // Fallback for points recorded before the timestamp fix
-        timestamp: timestamp || new Date(new Date(params.startTime as string || Date.now()).getTime() + (index * 1000)).toISOString()
+        timestamp: timestamp || new Date(hikeStartDate.getTime() + (index * 1000)).toISOString()
       };
     });
 
@@ -66,7 +90,7 @@ export default function FinishHike() {
         path: formattedPath,
         difficulty: defaultDifficulty,
         is_completed: true,
-        start_time: new Date().toISOString()
+        start_time: hikeStartDate.toISOString()
       });
       
       if ("queued" in response && response.queued) {
@@ -77,7 +101,7 @@ export default function FinishHike() {
       // Go to the activity tab
       router.replace("/(tabs)/activity");
     } catch (error) {
-      console.error("Failed to save hike:", error);
+      logger.error("Failed to save hike", error);
       showToast("Could not save hike. Try again?", "error");
     } finally {
       setIsSaving(false);

@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 
 import SettingsScreen from "@/app/(tabs)/settings";
 
@@ -64,11 +64,10 @@ describe("Settings logout flow", () => {
 
     const screen = render(<SettingsScreen />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Log Out")).toBeTruthy();
+    const logoutButton = await screen.findByText("Log Out");
+    await act(async () => {
+      fireEvent.press(logoutButton);
     });
-
-    fireEvent.press(screen.getByText("Log Out"));
 
     await waitFor(() => {
       expect(mockLogout).toHaveBeenCalled();
@@ -81,11 +80,10 @@ describe("Settings logout flow", () => {
 
     const screen = render(<SettingsScreen />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Log Out")).toBeTruthy();
+    const logoutButton = await screen.findByText("Log Out");
+    await act(async () => {
+      fireEvent.press(logoutButton);
     });
-
-    fireEvent.press(screen.getByText("Log Out"));
 
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledWith("Logout failed", "error");

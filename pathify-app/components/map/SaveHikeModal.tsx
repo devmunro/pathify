@@ -12,6 +12,8 @@ import { api } from "../../utils/api";
 import { useToast } from "../ToastProvider";
 import { THEME } from "../../constants/Theme";
 import { APP_LIMITS } from "@/constants/appLimits";
+import { syncManager } from "@/utils/syncManager";
+import type { HikeSummary } from "@/types/domain";
 
 interface SaveHikeModalProps {
   /** Whether the modal is visible */
@@ -76,8 +78,24 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
 
     setIsSaving(true);
     try {
-      const existingPlanned = await api.hikes.getUserPlanned();
-      if (existingPlanned.length >= APP_LIMITS.maxSavedRoutes) {
+      let existingPlannedCount: number | null = null;
+      try {
+        existingPlannedCount = (await api.hikes.getUserPlanned()).length;
+      } catch {
+        const cachedPlanned = await api.cache.get<HikeSummary[]>("/hike/user-planned");
+        if (cachedPlanned) {
+          existingPlannedCount = cachedPlanned.length;
+        }
+      }
+
+      const queuedPlannedCount = (await syncManager.getQueue()).filter(
+        (request) => request.endpoint === "/hike/user-planned" && request.method === "POST"
+      ).length;
+
+      if (
+        existingPlannedCount !== null &&
+        existingPlannedCount + queuedPlannedCount >= APP_LIMITS.maxSavedRoutes
+      ) {
         showToast(`You can only save ${APP_LIMITS.maxSavedRoutes} planned routes at a time. Delete one to add another.`, "info");
         return;
       }

@@ -37,7 +37,7 @@ interface HikeContextType {
   totalElevationGain: number;
   isLocked: boolean;
   setIsLocked: (locked: boolean) => void;
-  startRecording: () => Promise<void>;
+  startRecording: (initialPoint?: number[] | null) => Promise<void>;
   pauseRecording: () => void;
   resumeRecording: () => void;
   finishRecording: () => void;
@@ -230,14 +230,14 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const startRecording = async () => {
+  const startRecording = async (initialPoint?: number[] | null) => {
     const { status: foreStatus } = await Location.requestForegroundPermissionsAsync();
     if (foreStatus !== 'granted') return;
     
     try {
       const isBackgroundAvailable = await Location.isBackgroundLocationAvailableAsync();
       if (!isBackgroundAvailable) {
-        console.warn('[HikeContext] Background location is not available on this device/emulator.');
+        logger.warn("Background location is not available on this device or emulator");
       }
 
       const { status: backStatus } = await Location.requestBackgroundPermissionsAsync();
@@ -247,10 +247,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
            "For the best experience, Pathify needs 'Always' location access to track your hike even when the screen is off or you use other apps. Please enable this in Settings.",
            [{ text: "OK" }]
          );
-         console.warn('[HikeContext] Background permission not granted.');
+         logger.warn("Background permission was not granted");
       }
     } catch (e) {
-      console.warn('[HikeContext] Error requesting background permissions:', e);
+      logger.warn("Error requesting background permissions", e);
     }
 
     setRecordedRoute([]);
@@ -266,17 +266,26 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     elevationHistory.current = [];
 
     try {
-      const initialLocation = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.BestForNavigation,
-      });
-      const { longitude, latitude, altitude } = initialLocation.coords;
-      const initialAltitude = altitude || 0;
       const timestamp = new Date().toISOString();
+      if (initialPoint) {
+        const [longitude, latitude, altitude] = initialPoint;
+        const initialAltitude = altitude || 0;
+        lastLocation.current = [longitude, latitude, initialAltitude];
+        emaLocation.current = [longitude, latitude, initialAltitude];
+        elevationHistory.current = [initialAltitude];
+        setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+      } else {
+        const initialLocation = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.BestForNavigation,
+        });
+        const { longitude, latitude, altitude } = initialLocation.coords;
+        const initialAltitude = altitude || 0;
 
-      lastLocation.current = [longitude, latitude, initialAltitude];
-      emaLocation.current = [longitude, latitude, initialAltitude];
-      elevationHistory.current = [initialAltitude];
-      setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+        lastLocation.current = [longitude, latitude, initialAltitude];
+        emaLocation.current = [longitude, latitude, initialAltitude];
+        elevationHistory.current = [initialAltitude];
+        setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+      }
       setLastUpdateTime(Date.now());
     } catch (e) {
       logger.warn("Could not seed initial recording location", e);

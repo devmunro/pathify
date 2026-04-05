@@ -141,26 +141,40 @@ export default function MapScreen() {
   }, [showToast]);
 
   const handleStartRecording = async () => {
-    const centered = await centerOnUser();
-    if (!centered) {
-      return;
-    }
-
     if (guidedRoute && guidedRoute.length > 0) {
+      const [startLng, startLat] = guidedRoute[0];
+      if (cameraRef.current) {
+        cameraRef.current.setCamera({
+          centerCoordinate: [startLng, startLat],
+          animationDuration: 1000,
+        });
+      }
+
+      const centered = await centerOnUser();
+      if (!centered) {
+        return;
+      }
+
       const loc = await Location.getCurrentPositionAsync({});
-      const dist = getDistance(loc.coords.latitude, loc.coords.longitude, guidedRoute[0][1], guidedRoute[0][0]);
+      const dist = getDistance(loc.coords.latitude, loc.coords.longitude, startLat, startLng);
 
       if (dist > 50) {
         Alert.alert(
-          "Distance Warning",
-          `You are approximately ${Math.round(dist)}m away from the route start. Do you want to start anyway?`,
+          "Go To Route Start",
+          `You are approximately ${Math.round(dist)}m away from the guided tour start. Move to the route start before recording this tour.`,
           [
-            { text: "Cancel", style: "cancel" },
-            { text: "Start Anyway", onPress: () => contextStart() },
+            { text: "OK", style: "default" },
           ]
         );
         return;
       }
+      contextStart(guidedRoute[0]);
+      return;
+    }
+
+    const centered = await centerOnUser();
+    if (!centered) {
+      return;
     }
     contextStart();
   };
@@ -181,7 +195,14 @@ export default function MapScreen() {
   useEffect(() => {
     if (params.selectedRoute) {
       const parsed = JSON.parse(params.selectedRoute as string);
-      setGuidedRoute(transformPath(parsed));
+      const transformed = transformPath(parsed);
+      setGuidedRoute(transformed);
+      if (transformed.length > 0 && cameraRef.current) {
+        cameraRef.current.setCamera({
+          centerCoordinate: transformed[0],
+          animationDuration: 1000,
+        });
+      }
     }
     if (params.latitude && params.longitude) {
       const lng = parseFloat(params.longitude as string);
