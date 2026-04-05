@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { View, StyleSheet, TouchableOpacity, Text, Animated, Alert } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { THEME } from "../../constants/Theme";
 import { ElevationSparkline } from "./ElevationSparkline";
 
@@ -113,7 +114,13 @@ export const MapControls: React.FC<MapControlsProps> = ({
   MapboxStyles,
   isStalled
 }) => {
+  const insets = useSafeAreaInsets();
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const topHeaderTop = insets.top + 12;
+  const floatingTop = insets.top + 88;
+  const stalledTop = insets.top + 136;
+  const recordingPanelBottom = insets.bottom + 28;
+  const recordingControlsBottom = insets.bottom + 248;
 
   useEffect(() => {
     if (isRecording && !isPaused) {
@@ -159,8 +166,8 @@ export const MapControls: React.FC<MapControlsProps> = ({
   return (
     <>
 
-      {isRecording && (
-        <View style={styles.topHeader}>
+      {isRecording && showStatsBox && (
+        <View style={[styles.topHeader, styles.recordingHeader, { bottom: recordingPanelBottom }]}>
           <View style={styles.headerTopRow}>
             <View style={styles.headerLeft}>
               <View style={[styles.statusPillSmall, { backgroundColor: status?.color || THEME.success }]}>
@@ -195,50 +202,47 @@ export const MapControls: React.FC<MapControlsProps> = ({
               )}
             </View>
           </View>
-
-          {showStatsBox && (
-            <View style={styles.headerStatsRow}>
-              <View style={styles.mainStat}>
-                <Text style={styles.headerStatLabel}>DISTANCE</Text>
-                <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
-              </View>
-              <View style={styles.statSeparator} />
-              <View style={styles.mainStat}>
-                <Text style={styles.headerStatLabel}>DURATION</Text>
-                <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
-              </View>
-              {elevationData.length > 2 && (
-                <>
-                  <View style={styles.statSeparator} />
-                  <View style={styles.elevationStat}>
-                    <ElevationSparkline 
-                      elevationData={elevationData} 
-                      totalElevationGain={totalElevationGain} 
-                      hideHeader={true}
-                    />
-                  </View>
-                </>
-              )}
+          <View style={styles.headerStatsRow}>
+            <View style={styles.mainStat}>
+              <Text style={styles.headerStatLabel}>DISTANCE</Text>
+              <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
             </View>
-          )}
+            <View style={styles.statSeparator} />
+            <View style={styles.mainStat}>
+              <Text style={styles.headerStatLabel}>DURATION</Text>
+              <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
+            </View>
+            {elevationData.length > 2 && (
+              <>
+                <View style={styles.statSeparator} />
+                <View style={styles.elevationStat}>
+                  <ElevationSparkline 
+                    elevationData={elevationData} 
+                    totalElevationGain={totalElevationGain} 
+                    hideHeader={true}
+                  />
+                </View>
+              </>
+            )}
+          </View>
         </View>
       )}
 
       {!isRecording && status && (
-        <View style={[styles.statusPill, { backgroundColor: status.color }]}>
+        <View style={[styles.statusPill, { backgroundColor: status.color, top: floatingTop }]}>
           <Text style={styles.pillText}>{status.label}</Text>
         </View>
       )}
 
       {isStalled && (
-        <View style={styles.stalledWarning}>
+        <View style={[styles.stalledWarning, { top: stalledTop }]}>
           <Ionicons name="location-outline" size={16} color={THEME.on_primary} />
           <Text style={styles.stalledText}>GPS STALLED / NO MOVEMENT</Text>
         </View>
       )}
 
       {isPlanning && showStatsBox && (
-        <View style={styles.statsOverlay}>
+        <View style={[styles.statsOverlay, { top: floatingTop }]}>
           <View style={styles.statItem}>
             <Text style={styles.statLabel}>DISTANCE</Text>
             <Text style={styles.statValue}>
@@ -255,7 +259,12 @@ export const MapControls: React.FC<MapControlsProps> = ({
         </View>
       )}
 
-      <View style={[styles.topRightControls, { top: isRecording ? 180 : 140 }]}>
+      <View
+        style={[
+          styles.topRightControls,
+          isRecording ? { bottom: recordingControlsBottom } : { top: floatingTop },
+        ]}
+      >
         <TouchableOpacity style={styles.smallButton} onPress={resetNorth} disabled={isLocked}>
           <View style={{ transform: [{ rotate: `${-mapBearing}deg` }], width: 24, height: 24, justifyContent: "center", alignItems: "center" }}>
             <View style={styles.northNeedle} />
@@ -442,7 +451,6 @@ const styles = StyleSheet.create({
   },
   statusPill: { 
     position: "absolute", 
-    top: 140, 
     alignSelf: "center", 
     paddingHorizontal: 16, 
     paddingVertical: 10, 
@@ -458,7 +466,6 @@ const styles = StyleSheet.create({
   },
   topHeader: {
     position: "absolute",
-    top: 50,
     left: 20,
     right: 20,
     backgroundColor: "rgba(255, 255, 255, 0.95)",
@@ -470,6 +477,10 @@ const styles = StyleSheet.create({
     elevation: 10,
     borderWidth: 1,
     borderColor: THEME.outline_variant,
+  },
+  recordingHeader: {
+    left: 16,
+    right: 16,
   },
   headerTopRow: {
     flexDirection: "row",
@@ -579,7 +590,6 @@ const styles = StyleSheet.create({
   },
   stalledWarning: {
     position: "absolute",
-    top: 190,
     alignSelf: "center",
     backgroundColor: THEME.error,
     paddingHorizontal: 12,
@@ -601,7 +611,6 @@ const styles = StyleSheet.create({
   },
   statsOverlay: { 
     position: "absolute", 
-    top: 140, 
     left: 20, 
     right: 80, 
     backgroundColor: THEME.surface_container_lowest, 
@@ -635,7 +644,6 @@ const styles = StyleSheet.create({
   },
   topRightControls: { 
     position: "absolute", 
-    top: 140, 
     right: 20, 
     gap: 12 
   },

@@ -13,6 +13,10 @@ jest.mock("@/context/AuthContext", () => ({
   useAuth: jest.fn(),
 }));
 
+jest.mock("@/context/HikeContext", () => ({
+  useHike: jest.fn(),
+}));
+
 describe("app index navigation", () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -21,7 +25,9 @@ describe("app index navigation", () => {
 
   it("routes authenticated users to home", () => {
     const { useAuth } = jest.requireMock("@/context/AuthContext");
+    const { useHike } = jest.requireMock("@/context/HikeContext");
     useAuth.mockReturnValue({ isAuthenticated: true, isHydrating: false });
+    useHike.mockReturnValue({ isRecording: false, isLocked: false });
 
     render(<Index />);
     jest.runAllTimers();
@@ -31,11 +37,25 @@ describe("app index navigation", () => {
 
   it("routes signed-out users to sign-in", () => {
     const { useAuth } = jest.requireMock("@/context/AuthContext");
+    const { useHike } = jest.requireMock("@/context/HikeContext");
     useAuth.mockReturnValue({ isAuthenticated: false, isHydrating: false });
+    useHike.mockReturnValue({ isRecording: false, isLocked: false });
 
     render(<Index />);
     jest.runAllTimers();
 
     expect(mockReplace).toHaveBeenCalledWith("/auth/signin");
+  });
+
+  it("routes active recordings back to the map", () => {
+    const { useAuth } = jest.requireMock("@/context/AuthContext");
+    const { useHike } = jest.requireMock("@/context/HikeContext");
+    useAuth.mockReturnValue({ isAuthenticated: true, isHydrating: false });
+    useHike.mockReturnValue({ isRecording: true, isLocked: false });
+
+    render(<Index />);
+    jest.runAllTimers();
+
+    expect(mockReplace).toHaveBeenCalledWith("/(tabs)/map");
   });
 });

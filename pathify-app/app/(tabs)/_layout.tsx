@@ -1,13 +1,23 @@
 import React from "react";
-import { Redirect, Tabs } from "expo-router";
+import { Redirect, Tabs, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { View, StyleSheet, Alert } from "react-native";
+import { View, StyleSheet, Alert, Pressable } from "react-native";
 import { useAuth } from "../../context/AuthContext";
 import { useHike } from "../../context/HikeContext";
 
 export default function TabsLayout() {
+  const router = useRouter();
   const { isAuthenticated, isHydrating } = useAuth();
   const { isRecording, isLocked } = useHike();
+  const tabBarStyle = isRecording
+    ? { display: "none" as const }
+    : {
+        backgroundColor: "#fbf9f1",
+        borderTopWidth: 0,
+        height: 90,
+        paddingBottom: 30,
+        paddingTop: 10,
+      };
 
   if (isHydrating) {
     return null;
@@ -38,13 +48,7 @@ export default function TabsLayout() {
   return (
     <Tabs screenOptions={{ 
       headerShown: false,
-      tabBarStyle: {
-        backgroundColor: "#fbf9f1",
-        borderTopWidth: 0,
-        height: 90,
-        paddingBottom: 30,
-        paddingTop: 10,
-      },
+      tabBarStyle,
       tabBarActiveTintColor: "#17340e",
       tabBarInactiveTintColor: "#73796e",
     }}>
@@ -74,12 +78,12 @@ export default function TabsLayout() {
         name="map"
         options={{
           title: "MAP",
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: () => (
             <View style={styles.raisedTab}>
               <Ionicons name="map" size={30} color="white" />
             </View>
           ),
-          tabBarLabel: () => null, // Hide label for the central raised button
+          tabBarLabel: () => null,
         }}
       />
       <Tabs.Screen

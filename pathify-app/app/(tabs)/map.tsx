@@ -1,85 +1,67 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from "react";
-import { View, StyleSheet, Alert } from "react-native";
+import { View, StyleSheet, Alert, BackHandler } from "react-native";
+import { StatusBar } from "expo-status-bar";
+import { useKeepAwake } from "expo-keep-awake";
 import Mapbox, {
   MapView,
   Camera,
-  ShapeSource,
-  LineLayer,
-  Terrain,
-  RasterDemSource,
-  SkyLayer,
-  UserLocation,
   LocationPuck,
-  Atmosphere,
-  HillshadeLayer,
-  CircleLayer,
-  FillExtrusionLayer,
 } from "@rnmapbox/maps";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
 import { useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useToast } from "../../components/ToastProvider";
-
-// Sub-components
 import { SaveHikeModal } from "../../components/map/SaveHikeModal";
 import { MapControls } from "../../components/map/MapControls";
 import { MapViewLayer } from "../../components/map/MapViewLayer";
 import { PlanningLayer } from "../../components/map/PlanningLayer";
 import { RecordingLayer } from "../../components/map/RecordingLayer";
 import { GuidedRouteLayer } from "../../components/map/GuidedRouteLayer";
-
-// Hooks
 import { useHikeRecording } from "../../hooks/useHikeRecording";
 import { useRoutePlanning } from "../../hooks/useRoutePlanning";
-
-// Utilities
 import { transformPath, formatTime, getDistance } from "../../utils/geo";
 import { THEME } from "@/constants/Theme";
 import { logger } from "@/utils/logger";
 
-// Initialize Mapbox
 const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
 Mapbox.setAccessToken(MAPBOX_TOKEN);
 
 const initialCenter = [-2.103, 54.5582];
 
-/**
- * Core Map interface for Pathify.
- * Orchestrates recording, planning, and guided navigation layers via specialized hooks.
- */
+function RecordingKeepAwake() {
+  useKeepAwake("pathify-recording", { suppressDeactivateWarnings: true });
+  return null;
+}
+
 export default function MapScreen() {
   const params = useLocalSearchParams();
   const { showToast } = useToast();
-  
-  // Local UI State
+
   const [isStyleLoaded, setIsStyleLoaded] = useState(false);
   const [mapStyle, setMapStyle] = useState(Mapbox.StyleURL.Outdoors);
   const [viewMode, setViewMode] = useState<"2d" | "3d">("3d");
   const [showStatsBox, setShowStatsBox] = useState(true);
   const [mapBearing, setMapBearing] = useState(0);
-  
+
   const mapRef = useRef<Mapbox.MapView>(null);
   const cameraRef = useRef<Camera>(null);
-  
+
   const [deviceHeading, setDeviceHeading] = useState(0);
   const [currentZoom, setCurrentZoom] = useState(18);
-  const [hasForegroundLocation, setHasForegroundLocation] = useState(false);
 
   useEffect(() => {
-    let subscription: any;
+    let subscription: { remove?: () => void } | undefined;
     const startHeadingWatch = async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      setHasForegroundLocation(status === "granted");
-      if (status !== 'granted') return;
+      if (status !== "granted") return;
       subscription = await Location.watchHeadingAsync((data) => {
         setDeviceHeading(data.magHeading);
       });
     };
-    startHeadingWatch();
-    return () => subscription?.remove();
+    void startHeadingWatch();
+    return () => subscription?.remove?.();
   }, []);
 
-  // Custom Hooks
   const {
     isRecording,
     isPaused,
@@ -93,7 +75,7 @@ export default function MapScreen() {
     startRecording: contextStart,
     finishRecording,
     sendSOS,
-    lastUpdateTime
+    lastUpdateTime,
   } = useHikeRecording();
 
   const {
@@ -108,89 +90,20 @@ export default function MapScreen() {
     planningStats,
     addWaypoint,
     undoPlanning,
-    resetPlanning
+    resetPlanning,
   } = useRoutePlanning(mapRef);
 
   const [guidedRoute, setGuidedRoute] = useState<number[][] | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
-  
-  // Hike metadata for Modal
   const [hikeTitle, setHikeTitle] = useState("");
   const [hikeDescription, setHikeDescription] = useState("");
   const [hikeDifficulty, setHikeDifficulty] = useState(3);
   const [isSaving, setIsSaving] = useState(false);
 
-  const handleStartRecording = async () => {
-    const centered = await centerOnUser();
-    if (!centered) {
-      return;
-    }
-
-    if (guidedRoute && guidedRoute.length > 0) {
-      const loc = await Location.getCurrentPositionAsync({});
-      const dist = getDistance(loc.coords.latitude, loc.coords.longitude, guidedRoute[0][1], guidedRoute[0][0]);
-      
-      if (dist > 50) {
-        Alert.alert(
-          "Distance Warning",
-          `You are approximately ${Math.round(dist)}m away from the route start. Do you want to start anyway?`,
-          [
-            { text: "Cancel", style: "cancel" },
-            { text: "Start Anyway", onPress: () => contextStart() }
-          ]
-        );
-        return;
-      }
-    }
-    contextStart();
-  };
-
-  const isStalled = useMemo(() => {
-    if (!isRecording || isPaused) return false;
-    return (Date.now() - lastUpdateTime) > 20000; // 20 seconds without movement > 5m
-  }, [isRecording, isPaused, lastUpdateTime]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (!params.latitude && !params.longitude) {
-        centerOnUser();
-      }
-    }, [params.latitude, params.longitude])
-  );
-
-  useEffect(() => {
-    if (params.selectedRoute) {
-      const parsed = JSON.parse(params.selectedRoute as string);
-      setGuidedRoute(transformPath(parsed));
-    }
-    if (params.latitude && params.longitude) {
-       const lng = parseFloat(params.longitude as string);
-       const lat = parseFloat(params.latitude as string);
-       if (cameraRef.current) {
-         cameraRef.current.setCamera({ 
-           centerCoordinate: [lng, lat], 
-           animationDuration: 1000 
-         });
-         setCurrentZoom(18);
-       }
-       if (params.autoStart === "true") handleStartRecording();
-    } else {
-      // If no specific coordinates provided, center on user
-      centerOnUser();
-    }
-  }, [params.selectedRoute, params.latitude, params.longitude, params.autoStart]);
-
-  const startPoint = useMemo(() => {
-    if (isPlanning && plannedRoute.length > 0) return plannedRoute[0];
-    if (isRecording && recordedRoute.length > 0) return recordedRoute[0];
-    return null;
-  }, [isPlanning, plannedRoute, isRecording, recordedRoute]);
-
-  const centerOnUser = async () => {
+  const centerOnUser = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      setHasForegroundLocation(status === "granted");
       if (status !== "granted") {
         showToast("Location permission is required to center the map and start recording.", "error");
         return false;
@@ -202,22 +115,20 @@ export default function MapScreen() {
         return false;
       }
 
-    // First, try to snap to last known position for immediate response
       const lastLoc = await Location.getLastKnownPositionAsync({});
       if (lastLoc && cameraRef.current) {
-        cameraRef.current.setCamera({ 
-          centerCoordinate: [lastLoc.coords.longitude, lastLoc.coords.latitude], 
-          animationDuration: 0 // Instant snap
+        cameraRef.current.setCamera({
+          centerCoordinate: [lastLoc.coords.longitude, lastLoc.coords.latitude],
+          animationDuration: 0,
         });
         setCurrentZoom(19);
       }
 
-    // Then, get fresh position and animate smoothly
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
       if (cameraRef.current) {
-        cameraRef.current.setCamera({ 
-          centerCoordinate: [loc.coords.longitude, loc.coords.latitude], 
-          animationDuration: 1000 
+        cameraRef.current.setCamera({
+          centerCoordinate: [loc.coords.longitude, loc.coords.latitude],
+          animationDuration: 1000,
         });
         setCurrentZoom(20);
       }
@@ -227,9 +138,76 @@ export default function MapScreen() {
       showToast("Could not get your current GPS position yet. Try again in a moment.", "error");
       return false;
     }
+  }, [showToast]);
+
+  const handleStartRecording = async () => {
+    const centered = await centerOnUser();
+    if (!centered) {
+      return;
+    }
+
+    if (guidedRoute && guidedRoute.length > 0) {
+      const loc = await Location.getCurrentPositionAsync({});
+      const dist = getDistance(loc.coords.latitude, loc.coords.longitude, guidedRoute[0][1], guidedRoute[0][0]);
+
+      if (dist > 50) {
+        Alert.alert(
+          "Distance Warning",
+          `You are approximately ${Math.round(dist)}m away from the route start. Do you want to start anyway?`,
+          [
+            { text: "Cancel", style: "cancel" },
+            { text: "Start Anyway", onPress: () => contextStart() },
+          ]
+        );
+        return;
+      }
+    }
+    contextStart();
   };
 
-  const onMapPress = (feature: any) => {
+  const isStalled = useMemo(() => {
+    if (!isRecording || isPaused) return false;
+    return Date.now() - lastUpdateTime > 20000;
+  }, [isRecording, isPaused, lastUpdateTime]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!params.latitude && !params.longitude) {
+        void centerOnUser();
+      }
+    }, [centerOnUser, params.latitude, params.longitude])
+  );
+
+  useEffect(() => {
+    if (params.selectedRoute) {
+      const parsed = JSON.parse(params.selectedRoute as string);
+      setGuidedRoute(transformPath(parsed));
+    }
+    if (params.latitude && params.longitude) {
+      const lng = parseFloat(params.longitude as string);
+      const lat = parseFloat(params.latitude as string);
+      if (cameraRef.current) {
+        cameraRef.current.setCamera({
+          centerCoordinate: [lng, lat],
+          animationDuration: 1000,
+        });
+        setCurrentZoom(18);
+      }
+      if (params.autoStart === "true") {
+        void handleStartRecording();
+      }
+    } else {
+      void centerOnUser();
+    }
+  }, [centerOnUser, params.autoStart, params.latitude, params.longitude, params.selectedRoute]);
+
+  const startPoint = useMemo(() => {
+    if (isPlanning && plannedRoute.length > 0) return plannedRoute[0];
+    if (isRecording && recordedRoute.length > 0) return recordedRoute[0];
+    return null;
+  }, [isPlanning, plannedRoute, isRecording, recordedRoute]);
+
+  const onMapPress = (feature: { geometry: { coordinates: number[] } }) => {
     if (isPlanning) {
       addWaypoint(feature.geometry.coordinates);
     }
@@ -238,10 +216,10 @@ export default function MapScreen() {
   const status = useMemo(() => {
     if (isPaused) return { label: "PAUSED", color: THEME.secondary };
     if (isRecording) return { label: "RECORDING", color: THEME.success };
-    if (isPlanning) return { label: "PLANNING", color: THEME.secondary }; // Uniform brand color
+    if (isPlanning) return { label: "PLANNING", color: THEME.secondary };
     if (guidedRoute) return { label: "GUIDED TOUR", color: THEME.secondary };
     return null;
-  }, [isPaused, isRecording, isPlanning, guidedRoute]);
+  }, [guidedRoute, isPaused, isPlanning, isRecording]);
 
   const onCancelPlanning = () => {
     resetPlanning();
@@ -250,63 +228,71 @@ export default function MapScreen() {
   const [viewPitch, setViewPitch] = useState(0);
 
   useEffect(() => {
-    // Sync pitch when viewMode changes manually
     if (viewMode === "2d") setViewPitch(0);
-    else if (viewPitch < 45) setViewPitch(75); // Jump to 75 if switching to 3D from flat
-  }, [viewMode]);
+    else if (viewPitch < 45) setViewPitch(75);
+  }, [viewMode, viewPitch]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!isRecording && !isLocked) {
+        return false;
+      }
+
+      Alert.alert(
+        isLocked ? "Map Locked" : "Recording in Progress",
+        isLocked
+          ? "Unlock the map before leaving this screen."
+          : "Finish your hike before leaving the map.",
+        [{ text: "OK", style: "cancel" }]
+      );
+      return true;
+    });
+
+    return () => subscription.remove();
+  }, [isLocked, isRecording]);
 
   return (
     <View style={styles.container}>
-      <MapView 
+      {isRecording && !isPaused ? <RecordingKeepAwake /> : null}
+      <StatusBar style="dark" backgroundColor={THEME.surface} />
+      <MapView
         ref={mapRef}
-        style={styles.map} 
-        styleURL={mapStyle} 
-        logoEnabled={false} 
-        attributionEnabled={false} 
-        compassEnabled={false} 
-        scaleBarEnabled={false} 
-        pitchEnabled={!isLocked && viewMode === "3d"} // Only allow pitch adjustment in 3D and if not locked
-        onDidFinishLoadingStyle={() => setIsStyleLoaded(true)} 
+        style={styles.map}
+        styleURL={mapStyle}
+        logoEnabled={false}
+        attributionEnabled={false}
+        compassEnabled={false}
+        scaleBarEnabled={false}
+        pitchEnabled={!isLocked && viewMode === "3d"}
+        onDidFinishLoadingStyle={() => setIsStyleLoaded(true)}
         onPress={onMapPress}
         onCameraChanged={(e) => {
-          const { heading, pitch } = e.properties as any;
+          const { heading, pitch } = e.properties as { heading?: number; pitch?: number };
           setMapBearing(heading ?? 0);
           if (pitch !== undefined) setViewPitch(pitch);
         }}
       >
-        <Camera 
-          ref={cameraRef} 
-          defaultSettings={{ centerCoordinate: initialCenter, zoomLevel: 18, pitch: 0 }} 
-          followUserLocation={!params.latitude && !params.longitude} 
-          followUserMode={viewMode === "3d" ? Mapbox.UserTrackingMode.FollowWithHeading : Mapbox.UserTrackingMode.Follow} 
+        <Camera
+          ref={cameraRef}
+          defaultSettings={{ centerCoordinate: initialCenter, zoomLevel: 18, pitch: 0 }}
+          followUserLocation={!params.latitude && !params.longitude}
+          followUserMode={viewMode === "3d" ? Mapbox.UserTrackingMode.FollowWithHeading : Mapbox.UserTrackingMode.Follow}
           followZoomLevel={currentZoom}
           pitch={viewPitch}
-          animationDuration={1000} 
+          animationDuration={1000}
         />
         {isStyleLoaded && (
           <>
-            <LocationPuck 
-              puckBearingEnabled 
-              puckBearing="heading" 
-              pulsing={{ isEnabled: true }} 
-            />
+            <LocationPuck puckBearingEnabled puckBearing="heading" pulsing={{ isEnabled: true }} />
             <MapViewLayer viewMode={viewMode} />
             <GuidedRouteLayer guidedRoute={guidedRoute} />
-            <RecordingLayer 
-              isRecording={isRecording} 
-              recordedRoute={recordedRoute} 
-              startPoint={startPoint} 
-            />
-            <PlanningLayer 
-              isPlanning={isPlanning} 
-              plannedRoute={plannedRoute} 
-              planningSegments={planningSegments} 
-            />
+            <RecordingLayer isRecording={isRecording} recordedRoute={recordedRoute} startPoint={startPoint} />
+            <PlanningLayer isPlanning={isPlanning} plannedRoute={plannedRoute} planningSegments={planningSegments} />
           </>
         )}
       </MapView>
 
-        <MapControls
+      <MapControls
         isRecording={isRecording}
         isPaused={isPaused}
         setIsPaused={setIsPaused}
@@ -325,9 +311,9 @@ export default function MapScreen() {
         mapStyle={mapStyle}
         setMapStyle={setMapStyle}
         centerOnUser={centerOnUser}
-        resetNorth={() => { 
+        resetNorth={() => {
           if (cameraRef.current) {
-            cameraRef.current.setCamera({ heading: 0, animationDuration: 500 }); 
+            cameraRef.current.setCamera({ heading: 0, animationDuration: 500 });
             setMapBearing(0);
           }
         }}
@@ -345,10 +331,10 @@ export default function MapScreen() {
         guidedRoute={guidedRoute}
         setGuidedRoute={setGuidedRoute}
         isStalled={isStalled}
-        elevationData={isRecording ? recordedRoute.map(p => p[2]) : elevationData}
+        elevationData={isRecording ? recordedRoute.map((p) => p[2]) : elevationData}
         totalElevationGain={isRecording ? recordingElevationGain : planningElevationGain}
         MapboxStyles={Mapbox.StyleURL}
-        />
+      />
 
       <SaveHikeModal
         visible={showSaveModal}
