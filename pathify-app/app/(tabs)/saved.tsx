@@ -25,6 +25,7 @@ import { PathifyError } from "../../utils/api";
 import type { HikeSummary, SavedHike } from "@/types/domain";
 import { logger } from "@/utils/logger";
 import { refreshAppState } from "../../utils/appRefresh";
+import { APP_LIMITS } from "@/constants/appLimits";
 
 const { width } = Dimensions.get("window");
 
@@ -52,7 +53,8 @@ export default function FavoriteRoutesScreen() {
         created_at: h.created_at ?? new Date().toISOString(),
         savedType,
       }))
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, savedType === "planned" ? APP_LIMITS.maxSavedRoutes : APP_LIMITS.maxFavoriteRoutes);
 
   const loadData = async (forceRefresh = false) => {
     try {
@@ -180,6 +182,12 @@ export default function FavoriteRoutesScreen() {
 
   const toggleFave = async (hikeId: string) => {
     try {
+      const isAlreadyFaved = favedHikes.some((h) => h.id === hikeId);
+      if (!isAlreadyFaved && favedHikes.length >= APP_LIMITS.maxFavoriteRoutes) {
+        showToast(`You can only keep ${APP_LIMITS.maxFavoriteRoutes} favorites at a time. Remove one to add another.`, "info");
+        return;
+      }
+
       const res = await api.users.fave(hikeId);
       if ("queued" in res && res.queued) {
         showToast("Favorite update queued", "info");

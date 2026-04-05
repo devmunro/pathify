@@ -15,7 +15,13 @@ export interface PendingRequest {
   body: SyncRequestBody;
   timestamp: number;
   lastError?: string;
+  retryCount?: number;
+  nextRetryAt?: number;
 }
+
+const MAX_RETRY_COUNT = 3;
+const BASE_RETRY_DELAY_MS = 15_000;
+const MAX_RETRY_DELAY_MS = 5 * 60_000;
 
 const notifyQueueListeners = (count: number) => {
   queueListeners.forEach((listener) => {
@@ -89,8 +95,14 @@ export const syncManager = {
 
     logger.info("Processing sync queue", { queued: queue.length });
     const remaining: PendingRequest[] = [];
+    const now = Date.now();
 
     for (const req of queue) {
+      if (req.nextRetryAt && req.nextRetryAt > now) {
+        remaining.push(req);
+        continue;
+      }
+
       try {
         let result: unknown;
         if (req.method === "POST") {
@@ -111,12 +123,40 @@ export const syncManager = {
         logger.info("Offline mutation synced", { requestId: req.id, endpoint: req.endpoint });
       } catch (e) {
         const message = e instanceof Error ? e.message : "Unknown sync error";
+        const retryCount = (req.retryCount ?? 0) + 1;
+        const status = e instanceof Error && "status" in e ? Number((e as { status?: number }).status ?? 0) : 0;
+        const type = e instanceof Error && "type" in e ? String((e as { type?: string }).type ?? "") : "";
+        const shouldDropImmediately =
+          type === "AUTH" || (status >= 400 && status < 500 && status !== 429);
+        const exceededRetries = retryCount > MAX_RETRY_COUNT;
+
         logger.warn("Offline mutation failed to sync and stayed queued", {
           requestId: req.id,
           endpoint: req.endpoint,
           error: e,
+          retryCount,
+          shouldDropImmediately,
         });
-        remaining.push({ ...req, lastError: message });
+
+        if (shouldDropImmediately || exceededRetries) {
+          logger.warn("Dropping offline mutation from queue", {
+            requestId: req.id,
+            endpoint: req.endpoint,
+            retryCount,
+            status,
+            type,
+            reason: shouldDropImmediately ? "non_retryable" : "retry_limit_exceeded",
+          });
+          continue;
+        }
+
+        const delayMs = Math.min(BASE_RETRY_DELAY_MS * 2 ** (retryCount - 1), MAX_RETRY_DELAY_MS);
+        remaining.push({
+          ...req,
+          lastError: message,
+          retryCount,
+          nextRetryAt: Date.now() + delayMs,
+        });
       }
     }
 

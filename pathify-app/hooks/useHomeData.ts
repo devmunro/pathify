@@ -7,6 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { HikeSummary, UserCoordinates, UserProfile } from "@/types/domain";
 import { useAuth } from "@/context/AuthContext";
 import { logger } from "@/utils/logger";
+import { APP_LIMITS } from "@/constants/appLimits";
 
 /**
  * Hook for managing and fetching data displayed on the Home screen.
@@ -78,8 +79,8 @@ export function useHomeData() {
       if (nearbyKey) {
         const cachedNearby = await AsyncStorage.getItem(nearbyKey);
         if (cachedNearby) {
-          const { data } = JSON.parse(cachedNearby);
-          if (data) setNearbyHikes(data as HikeSummary[]);
+        const { data } = JSON.parse(cachedNearby);
+          if (data) setNearbyHikes((data as HikeSummary[]).slice(0, APP_LIMITS.maxNearbyHikes));
         }
       }
     } catch (e) {
@@ -117,7 +118,7 @@ export function useHomeData() {
           const { data, fromCache } = await api.get<HikeSummary[]>(
             `/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`
           );
-          setNearbyHikes(data);
+          setNearbyHikes(data.slice(0, APP_LIMITS.maxNearbyHikes));
           stale = stale || fromCache;
         })
         .catch((err) => {
@@ -147,6 +148,12 @@ export function useHomeData() {
 
   const toggleFave = async (hikeId: string) => {
     try {
+      const currentFaves = user?.faved_hike_ids || [];
+      if (!currentFaves.includes(hikeId) && currentFaves.length >= APP_LIMITS.maxFavoriteRoutes) {
+        showToast(`You can only keep ${APP_LIMITS.maxFavoriteRoutes} favorites at a time. Remove one to add another.`, "info");
+        return;
+      }
+
       const result = await api.users.fave(hikeId);
       if ("queued" in result && result.queued) {
         showToast("Favorite update queued", "info");

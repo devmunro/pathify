@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-import { api } from "@/utils/api";
+import { api, PathifyError } from "@/utils/api";
 import { syncManager } from "@/utils/syncManager";
 
 describe("syncManager", () => {
@@ -35,5 +35,41 @@ describe("syncManager", () => {
 
     expect(result).toEqual({ attempted: 1, synced: 0, remaining: 1 });
     expect(queue[0].lastError).toBe("still offline");
+    expect(queue[0].retryCount).toBe(1);
+    expect(queue[0].nextRetryAt).toEqual(expect.any(Number));
+  });
+
+  it("drops non-retryable 4xx failures from the queue", async () => {
+    jest.spyOn(api, "post").mockRejectedValue(new PathifyError("bad request", 400, "SERVER"));
+
+    await syncManager.queueRequest("/hike/hikes", "POST", { title: "Queued hike" });
+
+    const result = await syncManager.processQueue();
+
+    expect(result).toEqual({ attempted: 1, synced: 1, remaining: 0 });
+    await expect(syncManager.getQueue()).resolves.toEqual([]);
+  });
+
+  it("stops retrying after the maximum retry count", async () => {
+    jest.spyOn(api, "post").mockRejectedValue(new PathifyError("server error", 500, "SERVER"));
+
+    await AsyncStorage.setItem(
+      "pathify_sync_queue",
+      JSON.stringify([
+        {
+          id: "retrying",
+          endpoint: "/hike/hikes",
+          method: "POST",
+          body: { title: "Queued hike" },
+          timestamp: Date.now(),
+          retryCount: 3,
+        },
+      ])
+    );
+
+    const result = await syncManager.processQueue();
+
+    expect(result).toEqual({ attempted: 1, synced: 1, remaining: 0 });
+    await expect(syncManager.getQueue()).resolves.toEqual([]);
   });
 });

@@ -23,6 +23,7 @@ import { THEME } from "@/constants/Theme";
 import type { ActivityFeed, ActivityItem } from "@/types/domain";
 import { logger } from "@/utils/logger";
 import { refreshAppState } from "../../utils/appRefresh";
+import { APP_LIMITS } from "@/constants/appLimits";
 
 /**
  * Activity Feed screen.
@@ -37,7 +38,7 @@ export default function ActivityScreen() {
   const [error, setError] = useState<PathifyError | null>(null);
 
   const applyFeed = React.useCallback((data: ActivityFeed) => {
-    setItems(data.items);
+    setItems(data.items.slice(0, APP_LIMITS.maxRecentActivityItems));
     setStats({
       total_hikes: data.total_hikes,
       total_miles: data.total_miles,

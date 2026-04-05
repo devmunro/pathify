@@ -1,4 +1,5 @@
 import MapboxGL from "@rnmapbox/maps";
+import { logger } from "./logger";
 
 /**
  * Utility for managing offline map regions using Mapbox.
@@ -31,11 +32,11 @@ export const offlineManager = {
       };
 
       await MapboxGL.offlineManager.createPack(options, (pack, status) => {
-        console.log(`[OfflineMap] Progress for ${name}: ${status.percentage}%`);
+        logger.debug("Offline map download progress", { name, percentage: status.percentage });
       });
-      console.log(`[OfflineMap] Download started for ${name}`);
+      logger.info("Offline map download started", { name });
     } catch (e) {
-      console.error(`[OfflineMap] Error downloading region ${name}:`, e);
+      logger.error("Offline map download failed", { name, error: e });
       throw e;
     }
   },
@@ -46,9 +47,9 @@ export const offlineManager = {
   deleteRegion: async (name: string) => {
     try {
       await MapboxGL.offlineManager.deletePack(name);
-      console.log(`[OfflineMap] Deleted region ${name}`);
+      logger.info("Offline map region deleted", { name });
     } catch (e) {
-      console.error(`[OfflineMap] Error deleting region ${name}:`, e);
+      logger.error("Offline map delete failed", { name, error: e });
     }
   },
 

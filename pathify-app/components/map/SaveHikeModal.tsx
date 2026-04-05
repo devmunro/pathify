@@ -11,6 +11,7 @@ import {
 import { api } from "../../utils/api";
 import { useToast } from "../ToastProvider";
 import { THEME } from "../../constants/Theme";
+import { APP_LIMITS } from "@/constants/appLimits";
 
 interface SaveHikeModalProps {
   /** Whether the modal is visible */
@@ -75,6 +76,12 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
 
     setIsSaving(true);
     try {
+      const existingPlanned = await api.hikes.getUserPlanned();
+      if (existingPlanned.length >= APP_LIMITS.maxSavedRoutes) {
+        showToast(`You can only save ${APP_LIMITS.maxSavedRoutes} planned routes at a time. Delete one to add another.`, "info");
+        return;
+      }
+
       const payload = {
         title: hikeTitle,
         description: hikeDescription,
@@ -99,7 +106,6 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
       }
       onSuccess();
     } catch (e: any) {
-      console.error(e);
       showToast(e.message || "Could not save hike.", "error");
     } finally {
       setIsSaving(false);
