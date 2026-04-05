@@ -75,7 +75,7 @@ async def create_editor_hike(
     """
     try:
         requester = resolve_request_identity(request, fallback=current_user["id"])
-        rate_limiter.enforce(
+        await rate_limiter.enforce_async(
             "editor.create_hike",
             f"{requester}:{current_user['id']}",
             EDITOR_WRITE_RATE_LIMIT_ATTEMPTS,

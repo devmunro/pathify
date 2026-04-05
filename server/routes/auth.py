@@ -29,7 +29,7 @@ async def dev_login(data: dict, request: Request = None):
         ensure_dev_auth_enabled()
         email = data.get("email", "tester@pathify.com")
         requester = resolve_request_identity(request, fallback=email)
-        rate_limiter.enforce(
+        await rate_limiter.enforce_async(
             "auth.dev_login",
             f"{requester}:{email.lower()}",
             AUTH_RATE_LIMIT_ATTEMPTS,
@@ -91,7 +91,7 @@ async def google_login(data: GoogleLoginSchema, request: Request = None):
     """
     try:
         requester = resolve_request_identity(request, fallback="google-login")
-        rate_limiter.enforce(
+        await rate_limiter.enforce_async(
             "auth.google_login",
             requester,
             AUTH_RATE_LIMIT_ATTEMPTS,
