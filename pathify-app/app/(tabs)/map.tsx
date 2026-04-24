@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useMemo, useCallback } from "react"
 import { View, StyleSheet, Alert, BackHandler } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useKeepAwake } from "expo-keep-awake";
+import * as SystemUI from "expo-system-ui";
 import Mapbox, {
   MapView,
   Camera,
@@ -186,9 +187,14 @@ export default function MapScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      void SystemUI.setBackgroundColorAsync(THEME.surface);
       if (!params.latitude && !params.longitude) {
         void centerOnUser();
       }
+
+      return () => {
+        void SystemUI.setBackgroundColorAsync(THEME.surface);
+      };
     }, [centerOnUser, params.latitude, params.longitude])
   );
 

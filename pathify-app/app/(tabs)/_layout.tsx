@@ -1,12 +1,13 @@
 import React from "react";
-import { Redirect, Tabs, useRouter } from "expo-router";
+import { Redirect, Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { View, StyleSheet, Alert, Pressable } from "react-native";
+import { View, StyleSheet, Alert } from "react-native";
+import { StatusBar } from "expo-status-bar";
 import { useAuth } from "../../context/AuthContext";
 import { useHike } from "../../context/HikeContext";
+import { THEME } from "../../constants/Theme";
 
 export default function TabsLayout() {
-  const router = useRouter();
   const { isAuthenticated, isHydrating } = useAuth();
   const { isRecording, isLocked } = useHike();
   const tabBarStyle = isRecording
@@ -46,73 +47,82 @@ export default function TabsLayout() {
   };
 
   return (
-    <Tabs screenOptions={{ 
-      headerShown: false,
-      tabBarStyle,
-      tabBarActiveTintColor: "#17340e",
-      tabBarInactiveTintColor: "#73796e",
-    }}>
-      <Tabs.Screen
-        name="home"
-        options={{
-          title: "EXPLORE",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "compass" : "compass-outline"} size={26} color={color} />
-          ),
-          tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
+    <>
+      <StatusBar style="dark" backgroundColor={THEME.surface} />
+      <Tabs
+        screenOptions={{ 
+          headerShown: false,
+          sceneStyle: styles.scene,
+          tabBarStyle,
+          tabBarActiveTintColor: THEME.primary,
+          tabBarInactiveTintColor: THEME.text_dim,
         }}
-        listeners={{ tabPress: handleTabPress }}
-      />
-      <Tabs.Screen
-        name="saved"
-        options={{
-          title: "SAVED",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "bookmark" : "bookmark-outline"} size={26} color={color} />
-          ),
-          tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
-        }}
-        listeners={{ tabPress: handleTabPress }}
-      />
-      <Tabs.Screen
-        name="map"
-        options={{
-          title: "MAP",
-          tabBarIcon: () => (
-            <View style={styles.raisedTab}>
-              <Ionicons name="map" size={30} color="white" />
-            </View>
-          ),
-          tabBarLabel: () => null,
-        }}
-      />
-      <Tabs.Screen
-        name="activity"
-        options={{
-          title: "ACTIVITY",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "stats-chart" : "stats-chart-outline"} size={24} color={color} />
-          ),
-          tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
-        }}
-        listeners={{ tabPress: handleTabPress }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: "SETTINGS",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "settings" : "settings-outline"} size={24} color={color} />
-          ),
-          tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
-        }}
-        listeners={{ tabPress: handleTabPress }}
-      />
-    </Tabs>
+      >
+        <Tabs.Screen
+          name="home"
+          options={{
+            title: "EXPLORE",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "compass" : "compass-outline"} size={26} color={color} />
+            ),
+            tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
+          }}
+          listeners={{ tabPress: handleTabPress }}
+        />
+        <Tabs.Screen
+          name="saved"
+          options={{
+            title: "SAVED",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "bookmark" : "bookmark-outline"} size={26} color={color} />
+            ),
+            tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
+          }}
+          listeners={{ tabPress: handleTabPress }}
+        />
+        <Tabs.Screen
+          name="map"
+          options={{
+            title: "MAP",
+            tabBarIcon: () => (
+              <View style={styles.raisedTab}>
+                <Ionicons name="map" size={30} color="white" />
+              </View>
+            ),
+            tabBarLabel: () => null,
+          }}
+        />
+        <Tabs.Screen
+          name="activity"
+          options={{
+            title: "ACTIVITY",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "stats-chart" : "stats-chart-outline"} size={24} color={color} />
+            ),
+            tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
+          }}
+          listeners={{ tabPress: handleTabPress }}
+        />
+        <Tabs.Screen
+          name="settings"
+          options={{
+            title: "SETTINGS",
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons name={focused ? "settings" : "settings-outline"} size={24} color={color} />
+            ),
+            tabBarLabelStyle: { fontSize: 10, fontWeight: "900", letterSpacing: 1 }
+          }}
+          listeners={{ tabPress: handleTabPress }}
+        />
+      </Tabs>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  scene: {
+    backgroundColor: THEME.surface,
+  },
   raisedTab: {
     backgroundColor: "#17340e",
     width: 64,
