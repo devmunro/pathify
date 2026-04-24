@@ -52,5 +52,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-production-build
-          path: pathify-app/*.aab
+          path: pathify-app/*.apk
           if-no-files-found: error
