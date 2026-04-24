@@ -4,8 +4,7 @@ on:
   push:
     branches:
       - develop
-    paths:
-      - 'pathify-app/**'
+  workflow_dispatch:
 
 jobs:
   build-android:
