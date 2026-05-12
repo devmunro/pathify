@@ -43,6 +43,7 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", []),
             patch.object(startup_validation, "API_DOCS_ENABLED", True),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["*"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", ""),
         ):
             startup_validation.validate_runtime_config()
 
@@ -55,6 +56,7 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", ["https://pathify.app"]),
             patch.object(startup_validation, "API_DOCS_ENABLED", False),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["api.pathify.app"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
@@ -69,6 +71,7 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", []),
             patch.object(startup_validation, "API_DOCS_ENABLED", False),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["api.pathify.app"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
@@ -87,6 +90,7 @@ class StartupValidationTests(unittest.TestCase):
             ),
             patch.object(startup_validation, "API_DOCS_ENABLED", False),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["api.pathify.app"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
@@ -101,6 +105,7 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", ["https://pathify.app"]),
             patch.object(startup_validation, "API_DOCS_ENABLED", True),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["api.pathify.app"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
@@ -115,6 +120,7 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", ["https://pathify.app"]),
             patch.object(startup_validation, "API_DOCS_ENABLED", False),
             patch.object(startup_validation, "ALLOWED_HOSTS", []),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
@@ -129,10 +135,26 @@ class StartupValidationTests(unittest.TestCase):
             patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", ["https://pathify.app"]),
             patch.object(startup_validation, "API_DOCS_ENABLED", False),
             patch.object(startup_validation, "ALLOWED_HOSTS", ["*"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", "https://pathify.app"),
         ):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
         self.assertIn("ALLOWED_HOSTS", str(exc.exception))
+
+    def test_rejects_production_without_public_share_base_url(self):
+        with (
+            patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
+            patch.object(startup_validation, "IS_PRODUCTION", True),
+            patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
+            patch.object(startup_validation, "CORS_ALLOWED_ORIGINS", ["https://pathify.app"]),
+            patch.object(startup_validation, "API_DOCS_ENABLED", False),
+            patch.object(startup_validation, "ALLOWED_HOSTS", ["api.pathify.app"]),
+            patch.object(startup_validation, "PUBLIC_SHARE_BASE_URL", ""),
+        ):
+            with self.assertRaises(RuntimeError) as exc:
+                startup_validation.validate_runtime_config()
+        self.assertIn("PUBLIC_SHARE_BASE_URL", str(exc.exception))
 
 
 if __name__ == "__main__":
