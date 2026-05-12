@@ -11,6 +11,8 @@ import type {
   ActivityFeed,
   ActivityItem,
   HikeSummary,
+  LiveSession,
+  LiveSessionStartResponse,
   QueuedMutationResult,
   RoutePoint,
   StoredUser,
@@ -33,6 +35,8 @@ export class PathifyError extends Error {
 }
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || (__DEV__ ? "http://10.0.2.2:8000" : "");
+export const PUBLIC_SHARE_BASE_URL =
+  process.env.EXPO_PUBLIC_SHARE_BASE_URL?.trim().replace(/\/$/, "") || "";
 logger.info("API client initialized", { baseUrl: API_BASE || "missing" });
 
 const getApiBase = () => {
@@ -427,6 +431,45 @@ export const api = {
     deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean } | QueuedMutationResult> => {
       logger.debug("Deleting planned route", { hikeId });
       return api.delete<{ deleted: boolean }>(`/hike/user-planned/${hikeId}`);
+    },
+    startLiveShare: async (payload: {
+      title: string;
+      start_time: string;
+      planned_route?: RoutePoint[];
+      terrain_tags?: string[];
+    }): Promise<LiveSessionStartResponse> => {
+      logger.debug("Starting live share session");
+      return api.post<LiveSessionStartResponse>("/hike/live/start", payload, true) as Promise<LiveSessionStartResponse>;
+    },
+    updateLiveShare: async (
+      shareId: string,
+      payload: {
+        latest_point?: RoutePoint;
+        path?: RoutePoint[];
+        planned_route?: RoutePoint[];
+        distance_km?: number;
+        elevation_gain_m?: number;
+        is_live?: boolean;
+      }
+    ): Promise<{ status: string }> => {
+      logger.debug("Updating live share session", { shareId });
+      return api.patch<{ status: string }>(`/hike/live/${shareId}`, payload, true) as Promise<{ status: string }>;
+    },
+    stopLiveShare: async (shareId: string): Promise<{ status: string }> => {
+      logger.debug("Stopping live share session", { shareId });
+      return api.post<{ status: string }>(`/hike/live/${shareId}/stop`, {}, true) as Promise<{ status: string }>;
+    },
+    getLiveShare: async (shareId: string): Promise<LiveSession> => {
+      logger.debug("Fetching live share session", { shareId });
+      const { data } = await api.get<LiveSession>(`/hike/live/${shareId}`);
+      return data;
+    },
+    cheerLiveShare: async (shareId: string): Promise<{ status: string; cheer_count: number }> => {
+      logger.debug("Sending live cheer", { shareId });
+      return api.post<{ status: string; cheer_count: number }>(`/hike/live/${shareId}/cheer`, {}, true) as Promise<{
+        status: string;
+        cheer_count: number;
+      }>;
     },
   },
 
