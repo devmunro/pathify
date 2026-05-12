@@ -1,5 +1,5 @@
 import React from "react";
-import Mapbox, {
+import {
   RasterDemSource,
   Terrain,
   Atmosphere,

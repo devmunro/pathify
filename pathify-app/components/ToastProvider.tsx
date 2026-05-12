@@ -4,13 +4,10 @@ import {
   Text, 
   StyleSheet, 
   Animated, 
-  Dimensions,
   TouchableOpacity
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
-
-const { width } = Dimensions.get("window");
 
 type ToastType = "success" | "error" | "info";
 
