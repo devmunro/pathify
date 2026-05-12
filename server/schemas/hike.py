@@ -109,3 +109,36 @@ class HikeLiveOut(BaseModel):
             }
         }
     }
+
+
+class LiveSessionStart(BaseModel):
+    title: str
+    start_time: datetime
+    planned_route: List[GPSPoint] = []
+    terrain_tags: List[str] = []
+
+
+class LiveSessionUpdate(BaseModel):
+    latest_point: Optional[GPSPoint] = None
+    path: Optional[List[GPSPoint]] = None
+    planned_route: Optional[List[GPSPoint]] = None
+    distance_km: Optional[float] = None
+    elevation_gain_m: Optional[float] = None
+    is_live: Optional[bool] = None
+
+
+class LiveSessionStartOut(BaseModel):
+    share_id: str
+    share_url: str
+
+
+class LiveSessionOut(BaseModel):
+    title: str
+    start_time: datetime
+    distance_km: float
+    elevation_gain_m: float
+    path: list[GPSPoint]
+    planned_route: list[GPSPoint] = []
+    terrain_tags: List[str] = []
+    is_live: bool
+    cheer_count: int = 0

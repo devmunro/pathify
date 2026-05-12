@@ -1,15 +1,32 @@
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core.config import ACTIVITY_FEED_LIMIT, USER_PLANNED_ROUTES_LIMIT
+from core.config import (
+    ACTIVITY_FEED_LIMIT,
+    LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
+    LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
+    USER_PLANNED_ROUTES_LIMIT,
+)
 from db import db
 from schemas.activity import ActivityResponse
 from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
-from schemas.hike import HikeCreate, HikeLiveOut, HikeOut, HikeUpdate
+from schemas.hike import (
+    HikeCreate,
+    HikeLiveOut,
+    HikeOut,
+    HikeUpdate,
+    LiveSessionOut,
+    LiveSessionStart,
+    LiveSessionStartOut,
+    LiveSessionUpdate,
+)
 from services.hikes_service import (
     build_activity_response,
     build_hike_document,
     build_hike_update,
+    build_live_share_url,
+    build_live_session_document,
+    build_live_session_update,
     build_nearby_query,
     build_share_payload,
     build_user_planned_document,
@@ -17,10 +34,12 @@ from services.hikes_service import (
     serialize_activity_item,
     serialize_editor_hike,
     serialize_hike_doc,
+    serialize_live_session,
     serialize_shared_hike,
 )
 from services.db_utils import parse_object_id, resolve_current_user_id
 from services.observability import get_logger, log_route_exception
+from services.rate_limit import rate_limiter, resolve_request_identity
 from utils.jwt_utils import get_current_user_record
 
 router = APIRouter()
@@ -110,6 +129,102 @@ async def get_shared_hike(share_id: str):
         raise
     except Exception as exc:
         log_route_exception(logger, "hikes.get_shared_hike", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/live/start", response_model=LiveSessionStartOut)
+async def start_live_session(payload: LiveSessionStart, current_user=Depends(get_current_user_record)):
+    try:
+        live_doc = build_live_session_document(payload, current_user)
+        await db.live_sessions.insert_one(live_doc)
+        return {
+            "share_id": live_doc["share_id"],
+            "share_url": build_live_share_url(live_doc["share_id"]),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "hikes.start_live_session", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.patch("/live/{share_id}")
+async def update_live_session(
+    share_id: str,
+    payload: LiveSessionUpdate,
+    current_user=Depends(get_current_user_record),
+):
+    try:
+        user_object_id = resolve_current_user_id(current_user)
+        result = await db.live_sessions.update_one(
+            {"share_id": share_id, "user_id": user_object_id},
+            build_live_session_update(payload),
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        return {"status": "updated"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "hikes.update_live_session", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/live/{share_id}/stop")
+async def stop_live_session(share_id: str, current_user=Depends(get_current_user_record)):
+    try:
+        user_object_id = resolve_current_user_id(current_user)
+        result = await db.live_sessions.update_one(
+            {"share_id": share_id, "user_id": user_object_id},
+            {"$set": {"is_live": False}},
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        return {"status": "stopped"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "hikes.stop_live_session", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/live/{share_id}", response_model=LiveSessionOut)
+async def get_live_session(share_id: str):
+    try:
+        live_doc = await db.live_sessions.find_one({"share_id": share_id})
+        if not live_doc:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        return serialize_live_session(live_doc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "hikes.get_live_session", exc)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/live/{share_id}/cheer")
+async def cheer_live_session(share_id: str, request: Request):
+    try:
+        session = await db.live_sessions.find_one({"share_id": share_id})
+        if not session:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        requester = resolve_request_identity(request, fallback=share_id)
+        await rate_limiter.enforce_async(
+            "live.cheer",
+            f"{share_id}:{requester}",
+            LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
+            LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
+        )
+        current_count = session.get("cheer_count", 0)
+        await db.live_sessions.update_one(
+            {"share_id": share_id},
+            {"$set": {"cheer_count": current_count + 1}},
+        )
+        return {"status": "success", "cheer_count": current_count + 1}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_route_exception(logger, "hikes.cheer_live_session", exc)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
