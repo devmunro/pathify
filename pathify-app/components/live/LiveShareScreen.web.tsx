@@ -5,6 +5,7 @@ import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, Toucha
 import { useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import MapLibreMap, { Layer, MapRef, Marker, NavigationControl, Source } from "react-map-gl/maplibre";
+import type { LngLatBoundsLike } from "maplibre-gl";
 import { THEME } from "../../constants/Theme";
 import { PathifyError } from "../../utils/api";
 import { transformPath } from "../../utils/geo";
@@ -56,7 +57,7 @@ function getBounds(points: number[][]) {
   return [
     [minLng, minLat],
     [maxLng, maxLat],
-  ] as [[number, number], [number, number]];
+  ] as LngLatBoundsLike;
 }
 
 async function fetchPublicLiveShare(shareId: string): Promise<LiveSession> {
