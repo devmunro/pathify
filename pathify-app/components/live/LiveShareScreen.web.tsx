@@ -142,7 +142,7 @@ export default function LiveShareScreenWeb() {
   React.useEffect(() => {
     if (!routeBounds || !mapRef.current) return;
 
-    mapRef.current.fitBounds(routeBounds[0], routeBounds[1], {
+    mapRef.current.fitBounds(routeBounds, {
       padding: 60,
       duration: 1200,
     });
