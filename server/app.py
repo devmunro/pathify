@@ -82,7 +82,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     request_id = getattr(request.state, "request_id", "n/a")
-    logger.exception(
+    logger.error(
         "request.unhandled_error request_id=%s method=%s path=%s error=%s",
         request_id,
         request.method,

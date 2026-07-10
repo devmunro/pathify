@@ -1,5 +1,56 @@
 import logging
 from json import dumps
+import re
+
+
+REDACTED = "[REDACTED]"
+SENSITIVE_KEY_PATTERN = re.compile(
+    r"(?:authorization|capability|email|location|coordinate|latitude|longitude|token|url|uri)",
+    re.IGNORECASE,
+)
+URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
+EMAIL_PATTERN = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
+COORDINATE_PATTERN = re.compile(r"\b-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+\b")
+BEARER_TOKEN_PATTERN = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
+
+
+def redact_log_value(value):
+    if isinstance(value, BaseException):
+        return REDACTED
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if SENSITIVE_KEY_PATTERN.search(str(key)) else redact_log_value(item)
+            for key, item in value.items()
+        }
+    if type(value) is list:
+        return [redact_log_value(item) for item in value]
+    if type(value) is tuple:
+        return tuple(redact_log_value(item) for item in value)
+    if type(value) is set:
+        return {redact_log_value(item) for item in value}
+    if isinstance(value, str):
+        value = URL_PATTERN.sub(REDACTED, value)
+        value = EMAIL_PATTERN.sub(REDACTED, value)
+        value = COORDINATE_PATTERN.sub(REDACTED, value)
+        return BEARER_TOKEN_PATTERN.sub(REDACTED, value)
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return REDACTED
+
+
+class SensitiveDataRedactionFilter(logging.Filter):
+    """Remove private data from every backend log record before it is rendered."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact_log_value(record.msg)
+        if isinstance(record.args, dict):
+            record.args = redact_log_value(record.args)
+        elif record.args:
+            record.args = tuple(redact_log_value(value) for value in record.args)
+        # Tracebacks can contain request payloads and exception messages, so omit them from general logs.
+        record.exc_info = None
+        record.exc_text = None
+        return True
 
 
 def configure_logging() -> None:
@@ -7,6 +58,10 @@ def configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    root_logger = logging.getLogger()
+    if not any(isinstance(log_filter, SensitiveDataRedactionFilter) for handler in root_logger.handlers for log_filter in handler.filters):
+        for handler in root_logger.handlers:
+            handler.addFilter(SensitiveDataRedactionFilter())
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -14,7 +69,7 @@ def get_logger(name: str) -> logging.Logger:
 
 
 def log_route_exception(logger: logging.Logger, route_name: str, exc: Exception) -> None:
-    logger.exception("route_error route=%s error=%s", route_name, exc)
+    logger.error("route_error route=%s error=%s", route_name, exc)
 
 
 def log_audit_event(
