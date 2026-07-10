@@ -239,3 +239,5 @@ pathify-app/.env
 pathify-app/.env.local
 pathify-app/google-services.json
 pathify-app/GoogleService-Info.plist
+
+.env.example
