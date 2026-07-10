@@ -81,7 +81,7 @@ async def dev_login(data: dict, request: Request = None):
         raise
     except Exception as exc:
         log_route_exception(logger, "auth.dev_login", exc)
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(exc)}")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.post("/login/google", response_model=dict)
@@ -159,4 +159,4 @@ async def google_login(data: GoogleLoginSchema, request: Request = None):
         raise
     except Exception as exc:
         log_route_exception(logger, "auth.google_login", exc)
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(exc)}")
+        raise HTTPException(status_code=500, detail="Internal server error")

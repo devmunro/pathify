@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 
 import {
+  PRIVATE_CACHE_KEY_PREFIX,
   clearStoredSession,
   getStoredToken,
   persistSession,
@@ -42,10 +43,12 @@ describe("authStorage", () => {
       id: "u1",
       email: "walker@example.com",
     });
+    await AsyncStorage.setItem(`${PRIVATE_CACHE_KEY_PREFIX}/users/me`, JSON.stringify({ hello: "world" }));
 
     await clearStoredSession();
 
     await expect(SecureStore.getItemAsync("user_token")).resolves.toBeNull();
     await expect(AsyncStorage.getItem("user_info")).resolves.toBeNull();
+    await expect(AsyncStorage.getItem(`${PRIVATE_CACHE_KEY_PREFIX}/users/me`)).resolves.toBeNull();
   });
 });

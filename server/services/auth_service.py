@@ -13,6 +13,8 @@ def verify_google_id_token(token: str) -> dict:
 
     if audience not in GOOGLE_CLIENT_IDS:
         raise ValueError(f"Unexpected Google token audience: {audience}")
+    if idinfo.get("email_verified") is not True:
+        raise ValueError("Google account email is not verified")
 
     return idinfo
 

@@ -14,6 +14,7 @@ from core.config import (
     JWT_SECRET,
     LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
     LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
+    MONGODB_URI,
     PUBLIC_SHARE_BASE_URL,
 )
 
@@ -24,6 +25,9 @@ def validate_runtime_config() -> None:
     """
     if not JWT_SECRET:
         raise RuntimeError("JWT_SECRET must be configured")
+
+    if not MONGODB_URI:
+        raise RuntimeError("MONGODB_URI must be configured")
 
     if not GOOGLE_CLIENT_IDS:
         raise RuntimeError("At least one Google client ID must be configured")

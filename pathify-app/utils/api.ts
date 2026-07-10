@@ -4,6 +4,7 @@ import { logger } from "./logger";
 import {
   clearStoredSession,
   getStoredToken,
+  PRIVATE_CACHE_KEY_PREFIX,
   persistSession,
   persistUser,
 } from "./authStorage";
@@ -63,15 +64,27 @@ const getHeaders = async () => {
   };
 };
 
-const CACHE_PREFIX = "pathify_cache_";
+const PUBLIC_CACHE_PREFIX = "pathify_cache_";
 const CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours
+const PRIVATE_CACHE_TTL = 1000 * 60 * 15; // 15 minutes
 
-const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
+const getCacheKey = (endpoint: string, isPrivate: boolean) =>
+  `${isPrivate ? PRIVATE_CACHE_KEY_PREFIX : PUBLIC_CACHE_PREFIX}${endpoint}`;
+
+const isPrivateEndpoint = (endpoint: string) =>
+  endpoint.startsWith("/users/") ||
+  endpoint.startsWith("/hike/hikes") ||
+  endpoint.startsWith("/hike/detail/") ||
+  endpoint.startsWith("/hike/user-planned") ||
+  endpoint.startsWith("/hike/activity");
+
+const getCachedData = async <T>(endpoint: string, isPrivate: boolean): Promise<T | null> => {
   try {
-    const cached = await AsyncStorage.getItem(`${CACHE_PREFIX}${endpoint}`);
+    const cached = await AsyncStorage.getItem(getCacheKey(endpoint, isPrivate));
     if (!cached) return null;
     const { data, timestamp } = JSON.parse(cached);
-    if (Date.now() - timestamp > CACHE_TTL) {
+    const ttl = isPrivate ? PRIVATE_CACHE_TTL : CACHE_TTL;
+    if (Date.now() - timestamp > ttl) {
       // Stale but maybe better than nothing if truly offline
       logger.debug("Using stale cache entry", { endpoint });
     }
@@ -81,10 +94,10 @@ const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
   }
 };
 
-const setCachedData = async <T>(endpoint: string, data: T) => {
+const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean) => {
   try {
     await AsyncStorage.setItem(
-      `${CACHE_PREFIX}${endpoint}`,
+      getCacheKey(endpoint, isPrivate),
       JSON.stringify({ data, timestamp: Date.now() })
     );
   } catch (e) {
@@ -98,7 +111,8 @@ const setCachedData = async <T>(endpoint: string, data: T) => {
  */
 export const api = {
   cache: {
-    get: async <T>(endpoint: string): Promise<T | null> => getCachedData<T>(endpoint),
+    get: async <T>(endpoint: string): Promise<T | null> =>
+      getCachedData<T>(endpoint, isPrivateEndpoint(endpoint)),
   },
   auth: {
     loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
@@ -173,6 +187,7 @@ export const api = {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("GET request", { url });
     const headers = await getHeaders();
+    const isPrivate = Boolean(headers.Authorization) && isPrivateEndpoint(endpoint);
     
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -187,11 +202,11 @@ export const api = {
         throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, errorType);
       }
       const data = (await response.json()) as T;
-      await setCachedData(endpoint, data);
+      await setCachedData(endpoint, data, isPrivate);
       return { data, fromCache: false };
     } catch (err) {
       clearTimeout(timeoutId);
-      const cached = await getCachedData<T>(endpoint);
+      const cached = await getCachedData<T>(endpoint, isPrivate);
       if (cached) {
         return { data: cached, fromCache: true };
       }

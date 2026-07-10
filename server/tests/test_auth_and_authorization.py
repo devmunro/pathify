@@ -42,6 +42,8 @@ from schemas.auth import GoogleLoginSchema  # noqa: E402
 from schemas.editor_hike import EditorHikeCreate  # noqa: E402
 from utils.jwt_utils import get_current_user, require_editor_user  # noqa: E402
 import utils.jwt_utils as jwt_utils_module  # noqa: E402
+from services.rate_limit import resolve_request_identity  # noqa: E402
+import services.rate_limit as rate_limit_module  # noqa: E402
 
 
 class FakeUsersCollection:
@@ -108,6 +110,7 @@ class AuthAndAuthorizationTests(unittest.TestCase):
             "sub": "google-user-1",
             "picture": "https://example.com/avatar.png",
             "aud": "android-client-id",
+            "email_verified": True,
         }
 
         with patch.object(auth_module, "verify_google_id_token", return_value=verified_payload):
@@ -124,6 +127,34 @@ class AuthAndAuthorizationTests(unittest.TestCase):
 
         self.assertEqual(exc.exception.status_code, 400)
         self.assertEqual(exc.exception.detail, "Invalid Google token")
+
+    def test_auth_failure_for_unverified_google_email(self):
+        with patch.object(auth_module, "verify_google_id_token", side_effect=ValueError("email not verified")):
+            with self.assertRaises(HTTPException) as exc:
+                self.run_async(google_login(GoogleLoginSchema(id_token="unverified-google-token")))
+
+        self.assertEqual(exc.exception.status_code, 400)
+        self.assertEqual(exc.exception.detail, "Invalid Google token")
+
+    def test_auth_errors_do_not_leak_internal_details(self):
+        verified_payload = {
+            "email": "walker@example.com",
+            "name": "Trail Walker",
+            "sub": "google-user-1",
+            "picture": "https://example.com/avatar.png",
+            "aud": "android-client-id",
+            "email_verified": True,
+        }
+
+        with (
+            patch.object(auth_module, "verify_google_id_token", return_value=verified_payload),
+            patch.object(auth_module, "build_user_response", side_effect=RuntimeError("db blew up")),
+        ):
+            with self.assertRaises(HTTPException) as exc:
+                self.run_async(google_login(GoogleLoginSchema(id_token="valid-google-token")))
+
+        self.assertEqual(exc.exception.status_code, 500)
+        self.assertEqual(exc.exception.detail, "Internal server error")
 
     def test_protected_route_requires_auth(self):
         with self.assertRaises(HTTPException) as exc:
@@ -181,6 +212,22 @@ class AuthAndAuthorizationTests(unittest.TestCase):
 
         self.assertEqual(created.title, "Curated Ridge Trail")
         self.assertEqual(len(self.fake_db.editor_routes.docs), 1)
+
+    def test_request_identity_ignores_forwarded_header_by_default(self):
+        request = SimpleNamespace(
+            headers={"x-forwarded-for": "198.51.100.1"},
+            client=SimpleNamespace(host="10.0.0.5"),
+        )
+        with patch.object(rate_limit_module, "TRUST_PROXY_HEADERS", False):
+            self.assertEqual(resolve_request_identity(request, "fallback"), "10.0.0.5")
+
+    def test_request_identity_uses_forwarded_header_when_enabled(self):
+        request = SimpleNamespace(
+            headers={"x-forwarded-for": "198.51.100.1, 10.0.0.5"},
+            client=SimpleNamespace(host="10.0.0.5"),
+        )
+        with patch.object(rate_limit_module, "TRUST_PROXY_HEADERS", True):
+            self.assertEqual(resolve_request_identity(request, "fallback"), "198.51.100.1")
 
 
 if __name__ == "__main__":

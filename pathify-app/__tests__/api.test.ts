@@ -1,10 +1,16 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 
 import { api, PathifyError } from "@/utils/api";
 
 describe("api auth", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     global.fetch = jest.fn();
+    const keys = await AsyncStorage.getAllKeys();
+    if (keys.length > 0) {
+      await AsyncStorage.multiRemove(keys);
+    }
+    await SecureStore.deleteItemAsync("user_token");
   });
 
   it("stores session data after successful Google login", async () => {
@@ -23,6 +29,39 @@ describe("api auth", () => {
   });
 
   it("throws auth errors for unauthorized profile fetches", async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => "Unauthorized",
+    });
+
+    await expect(api.users.me()).rejects.toMatchObject({
+      type: "AUTH",
+      status: 401,
+    });
+  });
+
+  it("persists private endpoint cache separately after authenticated fetch", async () => {
+    await SecureStore.setItemAsync("user_token", "token-123");
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: "u1",
+        email: "walker@example.com",
+        name: "Walker",
+      }),
+    });
+
+    await api.users.me();
+
+    await expect(AsyncStorage.getItem("pathify_private_cache_/users/me")).resolves.toContain("walker@example.com");
+  });
+
+  it("does not reuse private cache without auth headers", async () => {
+    await AsyncStorage.setItem(
+      "pathify_private_cache_/users/me",
+      JSON.stringify({ data: { id: "u1", email: "walker@example.com" }, timestamp: Date.now() })
+    );
     (global.fetch as jest.Mock).mockResolvedValue({
       ok: false,
       status: 401,

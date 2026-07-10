@@ -37,6 +37,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_accepts_safe_configuration(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", False),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", True),
@@ -50,6 +51,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_with_dev_auth(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", True),
@@ -65,6 +67,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_without_cors_origins(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -80,6 +83,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_with_localhost_cors_origin(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -99,6 +103,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_with_docs_enabled(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -114,6 +119,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_without_allowed_hosts(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -129,6 +135,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_with_wildcard_allowed_hosts(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -144,6 +151,7 @@ class StartupValidationTests(unittest.TestCase):
     def test_rejects_production_without_public_share_base_url(self):
         with (
             patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", "mongodb://example"),
             patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
             patch.object(startup_validation, "IS_PRODUCTION", True),
             patch.object(startup_validation, "DEV_AUTH_ENABLED", False),
@@ -155,6 +163,17 @@ class StartupValidationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as exc:
                 startup_validation.validate_runtime_config()
         self.assertIn("PUBLIC_SHARE_BASE_URL", str(exc.exception))
+
+    def test_rejects_missing_mongodb_uri(self):
+        with (
+            patch.object(startup_validation, "JWT_SECRET", "secret"),
+            patch.object(startup_validation, "MONGODB_URI", ""),
+            patch.object(startup_validation, "GOOGLE_CLIENT_IDS", ["google-client"]),
+            patch.object(startup_validation, "IS_PRODUCTION", False),
+        ):
+            with self.assertRaises(RuntimeError) as exc:
+                startup_validation.validate_runtime_config()
+        self.assertIn("MONGODB_URI", str(exc.exception))
 
 
 if __name__ == "__main__":

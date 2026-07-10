@@ -5,6 +5,7 @@ import type { StoredUser } from "@/types/domain";
 
 const TOKEN_KEY = "user_token";
 const USER_KEY = "user_info";
+const PRIVATE_CACHE_PREFIX = "pathify_private_cache_";
 
 async function getSecureToken() {
   if (Platform.OS === "web" || typeof SecureStore.getItemAsync !== "function") {
@@ -87,5 +88,12 @@ export async function persistUser(user: StoredUser) {
 }
 
 export async function clearStoredSession() {
-  await Promise.all([deleteSecureToken(), AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY])]);
+  const keys = await AsyncStorage.getAllKeys();
+  const privateCacheKeys = keys.filter((key) => key.startsWith(PRIVATE_CACHE_PREFIX));
+  await Promise.all([
+    deleteSecureToken(),
+    AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, ...privateCacheKeys]),
+  ]);
 }
+
+export const PRIVATE_CACHE_KEY_PREFIX = PRIVATE_CACHE_PREFIX;
