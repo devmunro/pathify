@@ -1,0 +1,311 @@
+{
+  "contract": "pathify.domain",
+  "version": 1,
+  "wire_conventions": {
+    "field_names": "snake_case",
+    "coordinates": "objects use lat/lng; map adapters alone use [lng, lat, altitude]",
+    "altitude": "metres; null means unknown and 0 is a valid value",
+    "distance": "metres",
+    "duration": "seconds",
+    "timestamps": "UTC RFC 3339 strings",
+    "identifiers": "opaque strings; client entity identifiers are stable UUIDs"
+  },
+  "enums": {
+    "UnitSystem": ["metric", "imperial"],
+    "UserStatus": ["active", "disabled", "deletion_pending"],
+    "UserRole": ["user", "editor", "admin"],
+    "RouteVisibility": ["private", "curated", "published"],
+    "RouteSource": ["user", "curated", "imported"],
+    "HikeLifecycle": [
+      "draft",
+      "preparing",
+      "recording",
+      "paused",
+      "interrupted",
+      "completed_local",
+      "sync_pending",
+      "synced",
+      "start_failed",
+      "discarded",
+      "deleted"
+    ],
+    "MetricState": ["provisional", "canonical"],
+    "ElevationSource": ["device", "barometer", "terrain", "fused", "unknown"]
+  },
+  "models": {
+    "CoordinateDTO": {
+      "fields": ["lat", "lng", "altitude"],
+      "nullable_fields": ["altitude"]
+    },
+    "UserDTO": {
+      "fields": [
+        "schema_version",
+        "id",
+        "email",
+        "name",
+        "profile_picture",
+        "bio",
+        "location",
+        "units",
+        "status",
+        "role",
+        "provider",
+        "created_at",
+        "updated_at"
+      ],
+      "nullable_fields": ["profile_picture", "bio", "location"]
+    },
+    "RouteDTO": {
+      "fields": [
+        "schema_version",
+        "id",
+        "client_route_id",
+        "owner_id",
+        "visibility",
+        "source",
+        "title",
+        "description",
+        "difficulty",
+        "terrain_tags",
+        "geometry",
+        "geometry_version",
+        "estimated_distance_m",
+        "estimated_elevation_gain_m",
+        "estimated_duration_s",
+        "created_at",
+        "updated_at"
+      ],
+      "nullable_fields": [
+        "id",
+        "description",
+        "difficulty",
+        "estimated_distance_m",
+        "estimated_elevation_gain_m",
+        "estimated_duration_s"
+      ]
+    },
+    "PointDTO": {
+      "fields": [
+        "schema_version",
+        "id",
+        "hike_id",
+        "device_session_id",
+        "sequence",
+        "segment_id",
+        "lat",
+        "lng",
+        "altitude",
+        "observed_at",
+        "received_at",
+        "horizontal_accuracy_m",
+        "vertical_accuracy_m",
+        "speed_m_s",
+        "heading_degrees",
+        "accepted",
+        "rejection_reason",
+        "processing_version"
+      ],
+      "nullable_fields": [
+        "altitude",
+        "horizontal_accuracy_m",
+        "vertical_accuracy_m",
+        "speed_m_s",
+        "heading_degrees",
+        "accepted",
+        "rejection_reason",
+        "processing_version"
+      ]
+    },
+    "MetricVersionDTO": {
+      "fields": [
+        "distance_algorithm",
+        "elevation_algorithm",
+        "elevation_source",
+        "moving_time_algorithm",
+        "simplification_algorithm",
+        "calculated_at",
+        "point_sequence"
+      ],
+      "nullable_fields": ["point_sequence"]
+    },
+    "MetricDTO": {
+      "fields": [
+        "schema_version",
+        "state",
+        "distance_m",
+        "elapsed_time_s",
+        "moving_time_s",
+        "paused_time_s",
+        "elevation_gain_m",
+        "elevation_loss_m",
+        "highest_altitude_m",
+        "lowest_altitude_m",
+        "point_count",
+        "version"
+      ],
+      "nullable_fields": ["highest_altitude_m", "lowest_altitude_m"]
+    },
+    "HikeDTO": {
+      "fields": [
+        "schema_version",
+        "id",
+        "client_hike_id",
+        "owner_id",
+        "route_id",
+        "route_version",
+        "title",
+        "notes",
+        "lifecycle",
+        "start_time",
+        "end_time",
+        "metrics",
+        "latest_sequence",
+        "terrain_tags",
+        "created_at",
+        "updated_at"
+      ],
+      "nullable_fields": [
+        "id",
+        "route_id",
+        "route_version",
+        "notes",
+        "end_time",
+        "latest_sequence"
+      ]
+    }
+  },
+  "examples": {
+    "CoordinateDTO": {
+      "lat": 54.5266,
+      "lng": -3.0187,
+      "altitude": 290.0
+    },
+    "UserDTO": {
+      "schema_version": 1,
+      "id": "user_01J2C5P4GQZ6P2E7V0A1B2C3D4",
+      "email": "hiker@example.com",
+      "name": "Jane Hiker",
+      "profile_picture": null,
+      "bio": "Weekend hillwalker",
+      "location": "Cumbria, UK",
+      "units": "metric",
+      "status": "active",
+      "role": "user",
+      "provider": "google",
+      "created_at": "2026-07-10T09:00:00Z",
+      "updated_at": "2026-07-10T09:30:00Z"
+    },
+    "RouteDTO": {
+      "schema_version": 1,
+      "id": "route_01J2C5R6MH7KFW2R7N2J8T6F2S",
+      "client_route_id": "dcab4ab4-95f0-4ef2-b798-f46c4083aa55",
+      "owner_id": "user_01J2C5P4GQZ6P2E7V0A1B2C3D4",
+      "visibility": "private",
+      "source": "user",
+      "title": "Helvellyn Ridge",
+      "description": "A planned walking route.",
+      "difficulty": 4,
+      "terrain_tags": ["ridge", "fell"],
+      "geometry": [
+        {"lat": 54.5266, "lng": -3.0187, "altitude": 290.0},
+        {"lat": 54.5312, "lng": -3.0158, "altitude": null}
+      ],
+      "geometry_version": "route-geometry-v1",
+      "estimated_distance_m": 8400.0,
+      "estimated_elevation_gain_m": 620.0,
+      "estimated_duration_s": 14400,
+      "created_at": "2026-07-10T09:00:00Z",
+      "updated_at": "2026-07-10T09:30:00Z"
+    },
+    "PointDTO": {
+      "schema_version": 1,
+      "id": "39f17757-9ab4-4450-b4b8-f5939258f97f",
+      "hike_id": "a38f63c0-ad18-42b9-81d4-88d947a313b1",
+      "device_session_id": "0ae938b3-b8af-4287-8432-87bb28fae41d",
+      "sequence": 42,
+      "segment_id": "segment-1",
+      "lat": 54.5312,
+      "lng": -3.0158,
+      "altitude": 410.0,
+      "observed_at": "2026-07-10T10:05:00Z",
+      "received_at": "2026-07-10T10:05:02Z",
+      "horizontal_accuracy_m": 5.5,
+      "vertical_accuracy_m": 8.0,
+      "speed_m_s": 1.2,
+      "heading_degrees": 184.0,
+      "accepted": true,
+      "rejection_reason": null,
+      "processing_version": "point-filter-v1"
+    },
+    "MetricVersionDTO": {
+      "distance_algorithm": "haversine-v1",
+      "elevation_algorithm": "smoothed-gain-v1",
+      "elevation_source": "device",
+      "moving_time_algorithm": "segment-time-v1",
+      "simplification_algorithm": "douglas-peucker-v1",
+      "calculated_at": "2026-07-10T12:30:00Z",
+      "point_sequence": 239
+    },
+    "MetricDTO": {
+      "schema_version": 1,
+      "state": "canonical",
+      "distance_m": 8420.5,
+      "elapsed_time_s": 10920,
+      "moving_time_s": 9840,
+      "paused_time_s": 1080,
+      "elevation_gain_m": 621.4,
+      "elevation_loss_m": 118.2,
+      "highest_altitude_m": 910.0,
+      "lowest_altitude_m": 287.0,
+      "point_count": 240,
+      "version": {
+        "distance_algorithm": "haversine-v1",
+        "elevation_algorithm": "smoothed-gain-v1",
+        "elevation_source": "device",
+        "moving_time_algorithm": "segment-time-v1",
+        "simplification_algorithm": "douglas-peucker-v1",
+        "calculated_at": "2026-07-10T12:30:00Z",
+        "point_sequence": 239
+      }
+    },
+    "HikeDTO": {
+      "schema_version": 1,
+      "id": "hike_01J2C63JSZYWP1KPY7SH1EH84J",
+      "client_hike_id": "a38f63c0-ad18-42b9-81d4-88d947a313b1",
+      "owner_id": "user_01J2C5P4GQZ6P2E7V0A1B2C3D4",
+      "route_id": "route_01J2C5R6MH7KFW2R7N2J8T6F2S",
+      "route_version": "route-geometry-v1",
+      "title": "Helvellyn Morning",
+      "notes": "Cloud cleared above the ridge.",
+      "lifecycle": "synced",
+      "start_time": "2026-07-10T09:25:00Z",
+      "end_time": "2026-07-10T12:27:00Z",
+      "metrics": {
+        "schema_version": 1,
+        "state": "canonical",
+        "distance_m": 8420.5,
+        "elapsed_time_s": 10920,
+        "moving_time_s": 9840,
+        "paused_time_s": 1080,
+        "elevation_gain_m": 621.4,
+        "elevation_loss_m": 118.2,
+        "highest_altitude_m": 910.0,
+        "lowest_altitude_m": 287.0,
+        "point_count": 240,
+        "version": {
+          "distance_algorithm": "haversine-v1",
+          "elevation_algorithm": "smoothed-gain-v1",
+          "elevation_source": "device",
+          "moving_time_algorithm": "segment-time-v1",
+          "simplification_algorithm": "douglas-peucker-v1",
+          "calculated_at": "2026-07-10T12:30:00Z",
+          "point_sequence": 239
+        }
+      },
+      "latest_sequence": 239,
+      "terrain_tags": ["ridge", "fell"],
+      "created_at": "2026-07-10T09:25:00Z",
+      "updated_at": "2026-07-10T12:30:00Z"
+    }
+  }
+}

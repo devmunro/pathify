@@ -6,7 +6,7 @@ import uuid
 class GPSPoint(BaseModel):
     lat: float
     lng: float
-    altitude: Optional[float] = 0.0  # Meters above sea level
+    altitude: Optional[float] = None  # Metres above sea level; None means unknown
     timestamp: datetime
 
     model_config = {

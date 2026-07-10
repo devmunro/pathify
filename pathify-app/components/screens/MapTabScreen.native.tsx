@@ -368,7 +368,7 @@ export default function MapScreen() {
     return path.map((point) => ({
       lng: point[0],
       lat: point[1],
-      alt: point[2] ?? 0,
+      altitude: point[2] ?? null,
       timestamp: typeof point[3] === "string" ? point[3] : new Date().toISOString(),
     }));
   }, []);
@@ -424,7 +424,7 @@ export default function MapScreen() {
         latest_point: {
           lng: latestPoint[0],
           lat: latestPoint[1],
-          alt: latestPoint[2] ?? 0,
+          altitude: latestPoint[2] ?? null,
           timestamp: typeof latestPoint[3] === "string" ? latestPoint[3] : new Date().toISOString(),
         },
         path: toRoutePoints(route),

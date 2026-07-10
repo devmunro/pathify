@@ -1,5 +1,15 @@
 export type UserRole = "user" | "editor" | "admin" | (string & {});
 
+export type {
+  CoordinateDTO,
+  HikeDTO,
+  MetricDTO,
+  MetricVersionDTO,
+  PointDTO,
+  RouteDTO,
+  UserDTO,
+} from "./contracts/v1";
+
 export type StoredUser = {
   id: string;
   email: string;
@@ -23,7 +33,7 @@ export type UserCoordinates = {
 export type RoutePoint = {
   lat: number;
   lng: number;
-  alt?: number | null;
+  altitude?: number | null;
   timestamp?: string | number | null;
 };
 

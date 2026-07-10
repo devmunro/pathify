@@ -94,7 +94,7 @@ export function transformPath(path: any): number[][] {
   if (!path || !Array.isArray(path)) return [];
   return path.map((p: any) => {
     if (Array.isArray(p)) return p;
-    return [p.lng || p.longitude, p.lat || p.latitude, p.alt || p.altitude || 0];
+    return [p.lng ?? p.longitude, p.lat ?? p.latitude, p.altitude ?? p.alt ?? 0];
   });
 }
 
