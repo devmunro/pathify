@@ -12,6 +12,10 @@ from core.config import (
     GOOGLE_CLIENT_IDS,
     IS_PRODUCTION,
     JWT_SECRET,
+    LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
+    LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
+    MONGODB_URI,
+    PUBLIC_SHARE_BASE_URL,
 )
 
 
@@ -22,6 +26,9 @@ def validate_runtime_config() -> None:
     if not JWT_SECRET:
         raise RuntimeError("JWT_SECRET must be configured")
 
+    if not MONGODB_URI:
+        raise RuntimeError("MONGODB_URI must be configured")
+
     if not GOOGLE_CLIENT_IDS:
         raise RuntimeError("At least one Google client ID must be configured")
 
@@ -30,6 +37,8 @@ def validate_runtime_config() -> None:
 
     if EDITOR_WRITE_RATE_LIMIT_ATTEMPTS <= 0 or EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS <= 0:
         raise RuntimeError("Editor write rate limit configuration must be positive")
+    if LIVE_CHEER_RATE_LIMIT_ATTEMPTS <= 0 or LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS <= 0:
+        raise RuntimeError("Live cheer rate limit configuration must be positive")
 
     if IS_PRODUCTION:
         if DEV_AUTH_ENABLED:
@@ -44,3 +53,5 @@ def validate_runtime_config() -> None:
             raise RuntimeError("ALLOWED_HOSTS must be set in production")
         if "*" in ALLOWED_HOSTS:
             raise RuntimeError("ALLOWED_HOSTS must not contain wildcard in production")
+        if not PUBLIC_SHARE_BASE_URL:
+            raise RuntimeError("PUBLIC_SHARE_BASE_URL must be set in production")

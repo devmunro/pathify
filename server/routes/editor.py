@@ -101,4 +101,4 @@ async def create_editor_hike(
         raise
     except Exception as exc:
         log_route_exception(logger, "editor.create_hike", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="Internal server error")

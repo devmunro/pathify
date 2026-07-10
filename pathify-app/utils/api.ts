@@ -4,6 +4,7 @@ import { logger } from "./logger";
 import {
   clearStoredSession,
   getStoredToken,
+  PRIVATE_CACHE_KEY_PREFIX,
   persistSession,
   persistUser,
 } from "./authStorage";
@@ -11,6 +12,8 @@ import type {
   ActivityFeed,
   ActivityItem,
   HikeSummary,
+  LiveSession,
+  LiveSessionStartResponse,
   QueuedMutationResult,
   RoutePoint,
   StoredUser,
@@ -33,6 +36,8 @@ export class PathifyError extends Error {
 }
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || (__DEV__ ? "http://10.0.2.2:8000" : "");
+export const PUBLIC_SHARE_BASE_URL =
+  process.env.EXPO_PUBLIC_SHARE_BASE_URL?.trim().replace(/\/$/, "") || "";
 logger.info("API client initialized", { baseUrl: API_BASE || "missing" });
 
 const getApiBase = () => {
@@ -59,15 +64,27 @@ const getHeaders = async () => {
   };
 };
 
-const CACHE_PREFIX = "pathify_cache_";
+const PUBLIC_CACHE_PREFIX = "pathify_cache_";
 const CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours
+const PRIVATE_CACHE_TTL = 1000 * 60 * 15; // 15 minutes
 
-const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
+const getCacheKey = (endpoint: string, isPrivate: boolean) =>
+  `${isPrivate ? PRIVATE_CACHE_KEY_PREFIX : PUBLIC_CACHE_PREFIX}${endpoint}`;
+
+const isPrivateEndpoint = (endpoint: string) =>
+  endpoint.startsWith("/users/") ||
+  endpoint.startsWith("/hike/hikes") ||
+  endpoint.startsWith("/hike/detail/") ||
+  endpoint.startsWith("/hike/user-planned") ||
+  endpoint.startsWith("/hike/activity");
+
+const getCachedData = async <T>(endpoint: string, isPrivate: boolean): Promise<T | null> => {
   try {
-    const cached = await AsyncStorage.getItem(`${CACHE_PREFIX}${endpoint}`);
+    const cached = await AsyncStorage.getItem(getCacheKey(endpoint, isPrivate));
     if (!cached) return null;
     const { data, timestamp } = JSON.parse(cached);
-    if (Date.now() - timestamp > CACHE_TTL) {
+    const ttl = isPrivate ? PRIVATE_CACHE_TTL : CACHE_TTL;
+    if (Date.now() - timestamp > ttl) {
       // Stale but maybe better than nothing if truly offline
       logger.debug("Using stale cache entry", { endpoint });
     }
@@ -77,10 +94,10 @@ const getCachedData = async <T>(endpoint: string): Promise<T | null> => {
   }
 };
 
-const setCachedData = async <T>(endpoint: string, data: T) => {
+const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean) => {
   try {
     await AsyncStorage.setItem(
-      `${CACHE_PREFIX}${endpoint}`,
+      getCacheKey(endpoint, isPrivate),
       JSON.stringify({ data, timestamp: Date.now() })
     );
   } catch (e) {
@@ -94,7 +111,8 @@ const setCachedData = async <T>(endpoint: string, data: T) => {
  */
 export const api = {
   cache: {
-    get: async <T>(endpoint: string): Promise<T | null> => getCachedData<T>(endpoint),
+    get: async <T>(endpoint: string): Promise<T | null> =>
+      getCachedData<T>(endpoint, isPrivateEndpoint(endpoint)),
   },
   auth: {
     loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
@@ -169,6 +187,7 @@ export const api = {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("GET request", { url });
     const headers = await getHeaders();
+    const isPrivate = Boolean(headers.Authorization) && isPrivateEndpoint(endpoint);
     
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -183,11 +202,11 @@ export const api = {
         throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, errorType);
       }
       const data = (await response.json()) as T;
-      await setCachedData(endpoint, data);
+      await setCachedData(endpoint, data, isPrivate);
       return { data, fromCache: false };
     } catch (err) {
       clearTimeout(timeoutId);
-      const cached = await getCachedData<T>(endpoint);
+      const cached = await getCachedData<T>(endpoint, isPrivate);
       if (cached) {
         return { data: cached, fromCache: true };
       }
@@ -427,6 +446,45 @@ export const api = {
     deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean } | QueuedMutationResult> => {
       logger.debug("Deleting planned route", { hikeId });
       return api.delete<{ deleted: boolean }>(`/hike/user-planned/${hikeId}`);
+    },
+    startLiveShare: async (payload: {
+      title: string;
+      start_time: string;
+      planned_route?: RoutePoint[];
+      terrain_tags?: string[];
+    }): Promise<LiveSessionStartResponse> => {
+      logger.debug("Starting live share session");
+      return api.post<LiveSessionStartResponse>("/hike/live/start", payload, true) as Promise<LiveSessionStartResponse>;
+    },
+    updateLiveShare: async (
+      shareId: string,
+      payload: {
+        latest_point?: RoutePoint;
+        path?: RoutePoint[];
+        planned_route?: RoutePoint[];
+        distance_km?: number;
+        elevation_gain_m?: number;
+        is_live?: boolean;
+      }
+    ): Promise<{ status: string }> => {
+      logger.debug("Updating live share session", { shareId });
+      return api.patch<{ status: string }>(`/hike/live/${shareId}`, payload, true) as Promise<{ status: string }>;
+    },
+    stopLiveShare: async (shareId: string): Promise<{ status: string }> => {
+      logger.debug("Stopping live share session", { shareId });
+      return api.post<{ status: string }>(`/hike/live/${shareId}/stop`, {}, true) as Promise<{ status: string }>;
+    },
+    getLiveShare: async (shareId: string): Promise<LiveSession> => {
+      logger.debug("Fetching live share session", { shareId });
+      const { data } = await api.get<LiveSession>(`/hike/live/${shareId}`);
+      return data;
+    },
+    cheerLiveShare: async (shareId: string): Promise<{ status: string; cheer_count: number }> => {
+      logger.debug("Sending live cheer", { shareId });
+      return api.post<{ status: string; cheer_count: number }>(`/hike/live/${shareId}/cheer`, {}, true) as Promise<{
+        status: string;
+        cheer_count: number;
+      }>;
     },
   },
 

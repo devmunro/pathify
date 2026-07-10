@@ -98,6 +98,171 @@ export function transformPath(path: any): number[][] {
   });
 }
 
+export function getRouteBounds(path: number[][]): {
+  minLng: number;
+  minLat: number;
+  maxLng: number;
+  maxLat: number;
+} | null {
+  if (!path || path.length === 0) return null;
+
+  let minLng = path[0][0];
+  let maxLng = path[0][0];
+  let minLat = path[0][1];
+  let maxLat = path[0][1];
+
+  for (const point of path) {
+    minLng = Math.min(minLng, point[0]);
+    maxLng = Math.max(maxLng, point[0]);
+    minLat = Math.min(minLat, point[1]);
+    maxLat = Math.max(maxLat, point[1]);
+  }
+
+  return { minLng, minLat, maxLng, maxLat };
+}
+
+export function findNearestRoutePointIndex(path: number[][], lng: number, lat: number): number {
+  if (!path || path.length === 0) return 0;
+
+  let nearestIndex = 0;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < path.length; i++) {
+    const [pointLng, pointLat] = path[i];
+    const distance = getDistance(lat, lng, pointLat, pointLng);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestIndex = i;
+    }
+  }
+
+  return nearestIndex;
+}
+
+type RouteProgress = {
+  pointIndex: number;
+  segmentIndex: number;
+  segmentT: number;
+  distanceMeters: number;
+  projectedPoint: [number, number];
+};
+
+function projectLngLatToLocalMeters(lng: number, lat: number, originLat: number) {
+  const metersPerDegreeLat = 111320;
+  const metersPerDegreeLng = Math.cos((originLat * Math.PI) / 180) * 111320;
+  return {
+    x: lng * metersPerDegreeLng,
+    y: lat * metersPerDegreeLat,
+  };
+}
+
+export function findNearestRouteProgress(path: number[][], lng: number, lat: number): RouteProgress | null {
+  if (!path || path.length === 0) return null;
+  if (path.length === 1) {
+    return {
+      pointIndex: 0,
+      segmentIndex: 0,
+      segmentT: 0,
+      distanceMeters: getDistance(lat, lng, path[0][1], path[0][0]),
+      projectedPoint: [path[0][0], path[0][1]],
+    };
+  }
+
+  let best: RouteProgress | null = null;
+
+  for (let i = 0; i < path.length - 1; i++) {
+    const [startLng, startLat] = path[i];
+    const [endLng, endLat] = path[i + 1];
+    const originLat = (startLat + endLat + lat) / 3;
+
+    const start = projectLngLatToLocalMeters(startLng, startLat, originLat);
+    const end = projectLngLatToLocalMeters(endLng, endLat, originLat);
+    const point = projectLngLatToLocalMeters(lng, lat, originLat);
+
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const segmentLengthSquared = (dx * dx) + (dy * dy);
+    const rawT = segmentLengthSquared === 0
+      ? 0
+      : (((point.x - start.x) * dx) + ((point.y - start.y) * dy)) / segmentLengthSquared;
+    const t = Math.max(0, Math.min(1, rawT));
+
+    const projectedX = start.x + (t * dx);
+    const projectedY = start.y + (t * dy);
+    const distanceMeters = Math.hypot(point.x - projectedX, point.y - projectedY);
+    const projectedLng = startLng + ((endLng - startLng) * t);
+    const projectedLat = startLat + ((endLat - startLat) * t);
+
+    if (!best || distanceMeters < best.distanceMeters) {
+      best = {
+        pointIndex: t >= 0.5 ? i + 1 : i,
+        segmentIndex: i,
+        segmentT: t,
+        distanceMeters,
+        projectedPoint: [projectedLng, projectedLat],
+      };
+    }
+  }
+
+  return best;
+}
+
+export function getNearestRouteDistance(path: number[][], lng: number, lat: number): number {
+  const progress = findNearestRouteProgress(path, lng, lat);
+  return progress ? progress.distanceMeters : 0;
+}
+
+export function getPathDistanceMeters(path: number[][]): number {
+  if (!path || path.length < 2) return 0;
+
+  let totalDistance = 0;
+  for (let i = 1; i < path.length; i++) {
+    totalDistance += getDistance(path[i - 1][1], path[i - 1][0], path[i][1], path[i][0]);
+  }
+
+  return totalDistance;
+}
+
+export function splitRouteByProgress(path: number[][], progressIndex: number | null) {
+  if (!path || path.length === 0) {
+    return { completedRoute: null, remainingRoute: null };
+  }
+
+  if (progressIndex === null || Number.isNaN(progressIndex)) {
+    return { completedRoute: null, remainingRoute: path };
+  }
+
+  const safeIndex = Math.max(0, Math.min(progressIndex, path.length - 1));
+  const completedRoute = path.slice(0, safeIndex + 1);
+  const remainingRoute = path.slice(safeIndex);
+
+  return {
+    completedRoute: completedRoute.length >= 2 ? completedRoute : null,
+    remainingRoute: remainingRoute.length >= 2 ? remainingRoute : path,
+  };
+}
+
+export function splitRouteByProgressPoint(path: number[][], progress: RouteProgress | null) {
+  if (!path || path.length === 0) {
+    return { completedRoute: null, remainingRoute: null };
+  }
+
+  if (!progress) {
+    return { completedRoute: null, remainingRoute: path };
+  }
+
+  const safeSegmentIndex = Math.max(0, Math.min(progress.segmentIndex, path.length - 2));
+  const projectedPoint: number[] = [progress.projectedPoint[0], progress.projectedPoint[1]];
+
+  const completedRoute = [...path.slice(0, safeSegmentIndex + 1), projectedPoint];
+  const remainingRoute = [projectedPoint, ...path.slice(safeSegmentIndex + 1)];
+
+  return {
+    completedRoute: completedRoute.length >= 2 ? completedRoute : null,
+    remainingRoute: remainingRoute.length >= 2 ? remainingRoute : path,
+  };
+}
+
 /**
  * Basic 3-point moving average for elevation smoothing.
  */

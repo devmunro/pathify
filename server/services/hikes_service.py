@@ -4,9 +4,10 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
+from core.config import PUBLIC_SHARE_BASE_URL
 from schemas.activity import ActivityItem, ActivityResponse
 from schemas.editor_hike import EditorHikeOut
-from schemas.hike import GPSPoint, HikeOut, HikeLiveOut
+from schemas.hike import GPSPoint, HikeOut, HikeLiveOut, LiveSessionOut
 from services.db_utils import resolve_current_user_id
 
 
@@ -107,11 +108,58 @@ def rebuild_hike_metrics(hike_doc):
 
 def build_share_payload(hike_doc):
     share_id = hike_doc.get("share_id") or str(uuid.uuid4())
+    share_path = f"/hike/share/{share_id}"
     return {
         "share_id": share_id,
-        "share_url": f"/hike/share/{share_id}",
+        "share_url": f"{PUBLIC_SHARE_BASE_URL}/live/{share_id}" if PUBLIC_SHARE_BASE_URL else share_path,
         "update": {"share_id": share_id, "is_live": True},
     }
+
+
+def build_live_session_document(payload, current_user):
+    now_utc = datetime.now(timezone.utc)
+    share_id = str(uuid.uuid4())
+    planned_route = [point.model_dump() for point in payload.planned_route]
+    return {
+        "user_id": resolve_current_user_id(current_user),
+        "title": payload.title,
+        "start_time": payload.start_time,
+        "path": [],
+        "planned_route": planned_route,
+        "terrain_tags": payload.terrain_tags,
+        "distance_km": 0.0,
+        "elevation_gain_m": 0.0,
+        "latest_point": None,
+        "is_live": True,
+        "share_id": share_id,
+        "cheer_count": 0,
+        "created_at": now_utc,
+        "updated_at": now_utc,
+    }
+
+
+def build_live_share_url(share_id: str) -> str:
+    share_path = f"/live/{share_id}"
+    return f"{PUBLIC_SHARE_BASE_URL}{share_path}" if PUBLIC_SHARE_BASE_URL else share_path
+
+
+def build_live_session_update(payload):
+    update_data = {"updated_at": datetime.now(timezone.utc)}
+
+    if payload.latest_point is not None:
+        update_data["latest_point"] = payload.latest_point.model_dump()
+    if payload.path is not None:
+        update_data["path"] = [point.model_dump() for point in payload.path]
+    if payload.planned_route is not None:
+        update_data["planned_route"] = [point.model_dump() for point in payload.planned_route]
+    if payload.distance_km is not None:
+        update_data["distance_km"] = payload.distance_km
+    if payload.elevation_gain_m is not None:
+        update_data["elevation_gain_m"] = payload.elevation_gain_m
+    if payload.is_live is not None:
+        update_data["is_live"] = payload.is_live
+
+    return {"$set": update_data}
 
 
 def serialize_hike_doc(hike_doc):
@@ -136,6 +184,20 @@ def serialize_shared_hike(hike_doc):
         path=[GPSPoint(**point) for point in hike_doc.get("path", [])],
         terrain_tags=hike_doc.get("terrain_tags", []),
         is_live=hike_doc.get("is_live", False),
+    )
+
+
+def serialize_live_session(live_doc):
+    return LiveSessionOut(
+        title=live_doc["title"],
+        start_time=live_doc["start_time"],
+        distance_km=live_doc.get("distance_km", 0.0),
+        elevation_gain_m=live_doc.get("elevation_gain_m", 0.0),
+        path=[GPSPoint(**point) for point in live_doc.get("path", [])],
+        planned_route=[GPSPoint(**point) for point in live_doc.get("planned_route", [])],
+        terrain_tags=live_doc.get("terrain_tags", []),
+        is_live=live_doc.get("is_live", False),
+        cheer_count=live_doc.get("cheer_count", 0),
     )
 
 

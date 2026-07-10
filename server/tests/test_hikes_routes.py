@@ -4,6 +4,7 @@ import types
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from bson import ObjectId
 import pydantic.networks as pydantic_networks
@@ -35,18 +36,23 @@ def _install_email_validator_stub():
 _install_email_validator_stub()
 
 from routes.hikes import (  # noqa: E402
+    cheer_live_session,
     create_hike,
     create_user_planned_hike,
     delete_user_planned_hike,
     enable_sharing,
     get_activity_feed,
     get_hike,
+    get_live_session,
     get_shared_hike,
+    start_live_session,
+    stop_live_session,
     update_hike,
+    update_live_session,
 )
 import routes.hikes as hikes_module  # noqa: E402
 from schemas.editor_hike import EditorHikeCreate  # noqa: E402
-from schemas.hike import HikeCreate, HikeUpdate  # noqa: E402
+from schemas.hike import HikeCreate, HikeUpdate, LiveSessionStart, LiveSessionUpdate  # noqa: E402
 
 
 class FakeCursor:
@@ -115,6 +121,9 @@ class FakeCollection:
 
         return SimpleNamespace(matched_count=1, modified_count=1)
 
+    async def create_index(self, *args, **kwargs):
+        return "ok"
+
     async def delete_one(self, query):
         for doc_id, doc in list(self.docs.items()):
             if self._matches(doc, query):
@@ -131,12 +140,14 @@ class FakeDB:
     def __init__(self):
         self.hikes = FakeCollection()
         self.user_routes = FakeCollection()
+        self.live_sessions = FakeCollection()
 
 
 class HikeRoutesTests(unittest.TestCase):
     def setUp(self):
         self.fake_db = FakeDB()
         hikes_module.db = self.fake_db
+        hikes_module.rate_limiter = SimpleNamespace(enforce_async=AsyncMock(return_value=None))
         self.user = {"user_id": str(ObjectId()), "email": "owner@example.com"}
         self.other_user = {"user_id": str(ObjectId()), "email": "other@example.com"}
 
@@ -181,6 +192,27 @@ class HikeRoutesTests(unittest.TestCase):
                     "timestamp": "2026-04-02T08:00:00Z",
                 }
             ],
+        )
+
+    def _sample_live_session(self):
+        return LiveSessionStart(
+            title="Live Trail",
+            start_time=datetime(2026, 4, 2, 8, 0, tzinfo=timezone.utc),
+            planned_route=[
+                {
+                    "lat": 51.5,
+                    "lng": -0.12,
+                    "altitude": 25.0,
+                    "timestamp": "2026-04-02T08:00:00Z",
+                },
+                {
+                    "lat": 51.5005,
+                    "lng": -0.121,
+                    "altitude": 40.0,
+                    "timestamp": "2026-04-02T08:05:00Z",
+                },
+            ],
+            terrain_tags=["forest"],
         )
 
     def test_create_and_get_hike_for_owner(self):
@@ -230,6 +262,37 @@ class HikeRoutesTests(unittest.TestCase):
         self.assertTrue(share_payload["share_url"].endswith(share_payload["share_id"]))
         self.assertEqual(shared.title, "Morning Loop")
         self.assertTrue(shared.is_live)
+
+    def test_live_session_flow_and_cheers(self):
+        live = self.run_async(start_live_session(self._sample_live_session(), self.user))
+        share_id = live["share_id"]
+
+        self.run_async(
+            update_live_session(
+                share_id,
+                LiveSessionUpdate(
+                    path=[
+                        {
+                            "lat": 51.5,
+                            "lng": -0.12,
+                            "altitude": 25.0,
+                            "timestamp": "2026-04-02T08:00:00Z",
+                        }
+                    ],
+                    distance_km=1.4,
+                    elevation_gain_m=90.0,
+                ),
+                self.user,
+            )
+        )
+        public_live = self.run_async(get_live_session(share_id))
+        cheer = self.run_async(cheer_live_session(share_id, SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))))
+        stopped = self.run_async(stop_live_session(share_id, self.user))
+
+        self.assertEqual(public_live.title, "Live Trail")
+        self.assertEqual(public_live.distance_km, 1.4)
+        self.assertEqual(cheer["cheer_count"], 1)
+        self.assertEqual(stopped["status"], "stopped")
 
     def test_user_planned_delete_requires_owner(self):
         created = self.run_async(create_user_planned_hike(self._sample_planned_hike(), self.user))

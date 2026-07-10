@@ -63,3 +63,20 @@ export type ActivityFeed = {
 export type QueuedMutationResult = {
   queued: true;
 };
+
+export type LiveSessionStartResponse = {
+  share_id: string;
+  share_url: string;
+};
+
+export type LiveSession = {
+  title: string;
+  start_time: string;
+  distance_km: number;
+  elevation_gain_m: number;
+  path: RoutePoint[];
+  planned_route: RoutePoint[];
+  terrain_tags: string[];
+  is_live: boolean;
+  cheer_count: number;
+};

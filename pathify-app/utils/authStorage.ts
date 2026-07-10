@@ -1,19 +1,32 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 import type { StoredUser } from "@/types/domain";
 
 const TOKEN_KEY = "user_token";
 const USER_KEY = "user_info";
+const PRIVATE_CACHE_PREFIX = "pathify_private_cache_";
 
 async function getSecureToken() {
+  if (Platform.OS === "web" || typeof SecureStore.getItemAsync !== "function") {
+    return AsyncStorage.getItem(TOKEN_KEY);
+  }
   return SecureStore.getItemAsync(TOKEN_KEY);
 }
 
 async function setSecureToken(token: string) {
+  if (Platform.OS === "web" || typeof SecureStore.setItemAsync !== "function") {
+    await AsyncStorage.setItem(TOKEN_KEY, token);
+    return;
+  }
   await SecureStore.setItemAsync(TOKEN_KEY, token);
 }
 
 async function deleteSecureToken() {
+  if (Platform.OS === "web" || typeof SecureStore.deleteItemAsync !== "function") {
+    await AsyncStorage.removeItem(TOKEN_KEY);
+    return;
+  }
   await SecureStore.deleteItemAsync(TOKEN_KEY);
 }
 
@@ -75,5 +88,12 @@ export async function persistUser(user: StoredUser) {
 }
 
 export async function clearStoredSession() {
-  await Promise.all([deleteSecureToken(), AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY])]);
+  const keys = await AsyncStorage.getAllKeys();
+  const privateCacheKeys = keys.filter((key) => key.startsWith(PRIVATE_CACHE_PREFIX));
+  await Promise.all([
+    deleteSecureToken(),
+    AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY, ...privateCacheKeys]),
+  ]);
 }
+
+export const PRIVATE_CACHE_KEY_PREFIX = PRIVATE_CACHE_PREFIX;

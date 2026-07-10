@@ -1,5 +1,5 @@
 import React from "react";
-import Mapbox, { ShapeSource, LineLayer, CircleLayer } from "@rnmapbox/maps";
+import { ShapeSource, LineLayer, CircleLayer } from "@rnmapbox/maps";
 import { THEME } from "@/constants/Theme";
 
 interface RecordingLayerProps {

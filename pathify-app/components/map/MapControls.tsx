@@ -63,6 +63,20 @@ interface MapControlsProps {
   /** Active guided route metadata */
   guidedRoute: any;
   setGuidedRoute: (val: any) => void;
+  /** Guided route distance left in km */
+  guidedRemainingDistanceKm?: number;
+  /** Guided route completion percentage */
+  guidedProgressPercent?: number;
+  /** Distance from current user position to guided route in meters */
+  guidedDistanceToRouteM?: number | null;
+  /** Whether guided tracking currently thinks the hiker is off route */
+  isOffRoute?: boolean;
+  /** Recenter the camera on the trail context */
+  recenterGuidedRoute?: () => void;
+  /** Toggle live sharing for the active recording */
+  onToggleLiveShare?: () => void;
+  /** Whether the current recording is live shared */
+  isLiveSharing?: boolean;
   /** Route elevation profile data */
   elevationData: number[];
   /** Total elevation gain in meters */
@@ -109,6 +123,13 @@ export const MapControls: React.FC<MapControlsProps> = ({
   status,
   guidedRoute,
   setGuidedRoute,
+  guidedRemainingDistanceKm,
+  guidedProgressPercent,
+  guidedDistanceToRouteM,
+  isOffRoute,
+  recenterGuidedRoute,
+  onToggleLiveShare,
+  isLiveSharing,
   elevationData,
   totalElevationGain,
   MapboxStyles,
@@ -116,7 +137,6 @@ export const MapControls: React.FC<MapControlsProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const pulseAnim = useRef(new Animated.Value(1)).current;
-  const topHeaderTop = insets.top + 12;
   const floatingTop = insets.top + 88;
   const stalledTop = insets.top + 136;
   const recordingPanelBottom = insets.bottom + 28;
@@ -197,6 +217,16 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   </TouchableOpacity>
                   <TouchableOpacity style={[styles.headerBtn, { backgroundColor: THEME.error }]} onPress={handleFinishPress}>
                     <Ionicons name="stop" size={18} color={THEME.on_primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.headerBtn, { backgroundColor: isLiveSharing ? THEME.primary : THEME.surface_container_high }]}
+                    onPress={onToggleLiveShare}
+                  >
+                    <Ionicons
+                      name={isLiveSharing ? "radio" : "share-social-outline"}
+                      size={18}
+                      color={isLiveSharing ? THEME.on_primary : THEME.primary}
+                    />
                   </TouchableOpacity>
                 </>
               )}
@@ -381,7 +411,15 @@ export const MapControls: React.FC<MapControlsProps> = ({
 
         {guidedRoute && !isRecording && (
           <View style={styles.planningPanel}>
-            <Text style={styles.guidedTitle}>Guided Hike Ready</Text>
+            <Text style={styles.guidedTitle}>Trail Preview Ready</Text>
+            <View style={styles.guidedInfoRow}>
+              <View style={styles.guidedInfoPill}>
+                <Ionicons name="trail-sign-outline" size={14} color={THEME.primary} />
+                <Text style={styles.guidedInfoText}>
+                  {(guidedRemainingDistanceKm || 0).toFixed(2)} km route
+                </Text>
+              </View>
+            </View>
             <View style={styles.buttonRow}>
               <TouchableOpacity style={styles.secondaryBtn} onPress={() => setGuidedRoute(null)}>
                 <Text style={styles.secondaryBtnText}>Cancel</Text>
@@ -390,6 +428,41 @@ export const MapControls: React.FC<MapControlsProps> = ({
                 <Text style={styles.buttonText}>Start Hike</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        )}
+
+        {guidedRoute && isRecording && (
+          <View style={styles.guidedTrackingPanel}>
+            <View style={styles.guidedTrackingRow}>
+              <Text style={styles.guidedTrackingLabel}>Trail Left</Text>
+              <Text style={styles.guidedTrackingValue}>
+                {(guidedRemainingDistanceKm || 0).toFixed(2)} km
+              </Text>
+            </View>
+            <View style={styles.guidedTrackingRow}>
+              <Text style={styles.guidedTrackingLabel}>Progress</Text>
+              <Text style={styles.guidedTrackingValue}>{Math.round(guidedProgressPercent || 0)}%</Text>
+            </View>
+            {guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined && (
+              <View style={styles.guidedTrackingRow}>
+                <Text style={styles.guidedTrackingLabel}>Distance To Trail</Text>
+                <Text style={styles.guidedTrackingValue}>{Math.round(guidedDistanceToRouteM)} m</Text>
+              </View>
+            )}
+            {isOffRoute && (
+              <View style={styles.offRouteRow}>
+                <View style={styles.offRouteBadge}>
+                  <Ionicons name="warning-outline" size={14} color={THEME.on_primary} />
+                  <Text style={styles.offRouteText}>Off Trail</Text>
+                </View>
+                {recenterGuidedRoute && (
+                  <TouchableOpacity style={styles.rejoinButton} onPress={recenterGuidedRoute}>
+                    <Ionicons name="map-outline" size={14} color={THEME.primary} />
+                    <Text style={styles.rejoinButtonText}>Back To Trail</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -800,5 +873,95 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 8,
     textTransform: "uppercase"
+  },
+  guidedInfoRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    marginBottom: 12,
+  },
+  guidedInfoPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: THEME.surface_container_high,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: THEME.radius.full,
+  },
+  guidedInfoText: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 11,
+    fontWeight: "700",
+    color: THEME.primary,
+  },
+  guidedTrackingPanel: {
+    marginTop: 12,
+    backgroundColor: "rgba(255,255,255,0.96)",
+    padding: 12,
+    borderRadius: THEME.radius.lg,
+    borderWidth: 1,
+    borderColor: THEME.outline_variant,
+    gap: 8,
+  },
+  guidedTrackingRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  guidedTrackingLabel: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 10,
+    fontWeight: "800",
+    color: THEME.text_dim,
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
+  },
+  guidedTrackingValue: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 13,
+    fontWeight: "800",
+    color: THEME.primary,
+  },
+  offRouteBadge: {
+    marginTop: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: THEME.error,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: THEME.radius.full,
+  },
+  offRouteText: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 10,
+    fontWeight: "900",
+    color: THEME.on_primary,
+    textTransform: "uppercase",
+  },
+  offRouteRow: {
+    marginTop: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  rejoinButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: THEME.surface_container_high,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: THEME.radius.full,
+    borderWidth: 1,
+    borderColor: THEME.outline_variant,
+  },
+  rejoinButtonText: {
+    fontFamily: THEME.fonts.title,
+    fontSize: 10,
+    fontWeight: "800",
+    color: THEME.primary,
+    textTransform: "uppercase",
   },
 });

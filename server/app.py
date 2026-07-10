@@ -114,6 +114,7 @@ async def startup_db_client():
     await db.editor_routes.create_index([("start_location", "2dsphere")])
     await db.hikes.create_index([("start_location", "2dsphere")])
     await db.user_routes.create_index([("start_location", "2dsphere")])
+    await db.live_sessions.create_index("share_id", unique=True)
     logger.info("startup.indices_verified")
 
 

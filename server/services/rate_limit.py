@@ -5,7 +5,7 @@ from time import time
 from fastapi import HTTPException, Request
 from pymongo import ReturnDocument
 
-from core.config import IS_PRODUCTION
+from core.config import IS_PRODUCTION, TRUST_PROXY_HEADERS
 from db import db
 
 
@@ -112,7 +112,7 @@ def resolve_request_identity(request: Request | None, fallback: str) -> str:
         return fallback
 
     forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
+    if TRUST_PROXY_HEADERS and forwarded_for:
         return forwarded_for.split(",")[0].strip()
 
     if request.client and request.client.host:
