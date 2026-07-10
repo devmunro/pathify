@@ -71,13 +71,6 @@ export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
         </View>
 
         <View style={styles.cardFooter}>
-           <View style={styles.avatarStack}>
-              <View style={[styles.avatarCircle, { zIndex: 3 }]}><Ionicons name="person-circle" size={24} color={THEME.text_dim} /></View>
-              <View style={[styles.avatarCircle, { zIndex: 2, marginLeft: -10, backgroundColor: THEME.surface_container_high }]} />
-               <View style={[styles.avatarCircle, { zIndex: 1, marginLeft: -10, backgroundColor: THEME.primary }]}>
-                  <Text style={{ color: THEME.surface_container_lowest, fontSize: 8, fontFamily: THEME.fonts.title }}>+2</Text>
-               </View>
-           </View>
            <TouchableOpacity 
              style={styles.viewDetailsBtn}
              onPress={() => router.push({

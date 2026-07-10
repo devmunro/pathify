@@ -38,8 +38,6 @@ interface MapControlsProps {
   centerOnUser: () => void;
   /** Camera control: align map to North */
   resetNorth: () => void;
-  /** Emergency SOS trigger */
-  sendSOS: () => void;
   /** Trigger recording start */
   startRecording: () => void;
   /** Stop recording and show summary */
@@ -110,7 +108,6 @@ export const MapControls: React.FC<MapControlsProps> = ({
   setMapStyle,
   centerOnUser,
   resetNorth,
-  sendSOS,
   startRecording,
   finishRecording,
   undoPlanning,
@@ -200,10 +197,6 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   />
                 )}
                 <Text style={styles.pillTextSmall}>{isPaused ? "PAUSED" : "RECORDING"}</Text>
-              </View>
-              <View style={styles.weatherItem}>
-                <Ionicons name="sunny-outline" size={14} color={THEME.primary} />
-                <Text style={styles.weatherText}>18°C • Clear</Text>
               </View>
             </View>
             <View style={styles.headerButtons}>
@@ -348,14 +341,6 @@ export const MapControls: React.FC<MapControlsProps> = ({
 
             <TouchableOpacity style={styles.smallButton} onPress={() => setShowStatsBox(!showStatsBox)} disabled={isLocked}>
               <Ionicons name={showStatsBox ? "eye-off" : "eye"} size={18} color={THEME.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.smallButton, { backgroundColor: THEME.error }]} 
-              onLongPress={sendSOS} 
-              delayLongPress={2000}
-              disabled={isLocked}
-            >
-              <Ionicons name="warning" size={18} color={THEME.on_primary} />
             </TouchableOpacity>
           </>
         )}
@@ -580,17 +565,6 @@ const styles = StyleSheet.create({
     fontFamily: THEME.fonts.title,
     fontWeight: "900",
     letterSpacing: 0.5,
-  },
-  weatherItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  weatherText: {
-    fontSize: 11,
-    color: THEME.text_dim,
-    fontFamily: THEME.fonts.title,
-    fontWeight: "600",
   },
   headerButtons: {
     flexDirection: "row",

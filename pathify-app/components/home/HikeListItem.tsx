@@ -36,7 +36,7 @@ export const HikeListItem: React.FC<HikeListItemProps> = ({
           )}
         </View>
         <Text style={styles.trailMeta}>
-          {trail.distance_km?.toFixed(1)} km • {index % 2 === 0 ? "Moderate" : "Easy"}
+          {trail.distance_km?.toFixed(1)} km
         </Text>
         {userCoords && trail.path && (
            <Text style={[styles.distAway, getDistance(userCoords.latitude, userCoords.longitude, trail.path[0].lat, trail.path[0].lng) < 500 ? { color: THEME.success, fontWeight: "700" } : {}]}>
@@ -51,7 +51,6 @@ export const HikeListItem: React.FC<HikeListItemProps> = ({
            color={isFaved(trail.id) ? THEME.error : THEME.text_dim} 
          />
       </TouchableOpacity>
-      <Text style={styles.trailRating}>4.{8 - (index % 3)} ★</Text>
     </TouchableOpacity>
   );
 };

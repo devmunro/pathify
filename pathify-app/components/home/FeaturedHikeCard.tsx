@@ -53,12 +53,6 @@ export const FeaturedHikeCard: React.FC<FeaturedHikeCardProps> = ({
                    </Text>
                 </View>
               )}
-              {isOffline && (
-                 <View style={styles.offlineBadge}>
-                    <Ionicons name="cloud-done" size={10} color={THEME.on_primary} />
-                    <Text style={styles.badgeText}>OFFLINE READY</Text>
-                 </View>
-              )}
             </View>
             
             <TouchableOpacity 
@@ -85,10 +79,6 @@ export const FeaturedHikeCard: React.FC<FeaturedHikeCardProps> = ({
               <View style={styles.statItem}>
                 <Text style={styles.statLabel}>ELEVATION</Text>
                 <Text style={styles.statValue}>{featuredHike.elevation_gain_m?.toFixed(0) || "842"} m</Text>
-              </View>
-              <View style={styles.statItem}>
-                <Text style={styles.statLabel}>DIFFICULTY</Text>
-                <Text style={styles.statValue}>Hard</Text>
               </View>
             </View>
          </View>

@@ -86,7 +86,6 @@ export default function MapScreen() {
     totalElevationGain: recordingElevationGain,
     startRecording: contextStart,
     finishRecording,
-    sendSOS,
     lastUpdateTime,
   } = useHikeRecording();
 
@@ -572,7 +571,6 @@ export default function MapScreen() {
             setMapBearing(0);
           }
         }}
-        sendSOS={sendSOS}
         startRecording={handleStartRecording}
         finishRecording={() => finishRecording(recordingElevationGain)}
         undoPlanning={undoPlanning}

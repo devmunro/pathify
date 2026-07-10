@@ -35,10 +35,6 @@ export const ActivityStats: React.FC<ActivityStatsProps> = ({ stats }) => {
         </Text>
         <Text style={styles.statLabel}>ELEVATION</Text>
       </View>
-      <View style={[styles.statBox, styles.legendBox]}>
-        <Text style={[styles.statLabel, { color: THEME.on_primary, opacity: 0.7 }]}>Legend</Text>
-        <Text style={[styles.statNum, { color: THEME.on_primary, fontSize: 14, marginTop: 4 }]}>EXPLORER</Text>
-      </View>
     </View>
   );
 };

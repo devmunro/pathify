@@ -2,13 +2,12 @@ import { useState } from "react";
 import { useHike } from "../context/HikeContext";
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
-import * as Haptics from "expo-haptics";
-import { Share as RNShare, Alert } from "react-native";
+import { Alert } from "react-native";
 import { logger } from "@/utils/logger";
 
 /**
  * Hook for managing the hike recording process.
- * Provides functions for starting, pausing, and finishing recordings, as well as SOS functionality.
+ * Provides functions for starting, pausing, and finishing recordings.
  */
 export function useHikeRecording() {
   const router = useRouter();
@@ -78,23 +77,6 @@ export function useHikeRecording() {
     });
   };
 
-  /**
-   * Sends an SOS message with the user's current location.
-   */
-  const sendSOS = async () => {
-    try {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-      const loc = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High
-      });
-      const url = `https://www.google.com/maps/search/?api=1&query=${loc.coords.latitude},${loc.coords.longitude}`;
-      await RNShare.share({ message: `SOS! My location is ${url}` });
-    } catch (err) {
-      logger.error("SOS failed", err);
-      Alert.alert("SOS Failed", "Could not retrieve GPS location for SOS.");
-    }
-  };
-
   return {
     isRecording,
     isPaused,
@@ -111,7 +93,6 @@ export function useHikeRecording() {
     pauseRecording,
     resumeRecording,
     finishRecording: handleFinish,
-    sendSOS,
     lastUpdateTime
   };
 }
