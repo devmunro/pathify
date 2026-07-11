@@ -1,4 +1,5 @@
 from bson import ObjectId
+from pymongo import ReturnDocument
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from core.config import (
@@ -215,12 +216,12 @@ async def cheer_live_session(share_id: str, request: Request):
             LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
             LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
         )
-        current_count = session.get("cheer_count", 0)
-        await db.live_sessions.update_one(
+        updated_session = await db.live_sessions.find_one_and_update(
             {"share_id": share_id},
-            {"$set": {"cheer_count": current_count + 1}},
+            {"$inc": {"cheer_count": 1}},
+            return_document=ReturnDocument.AFTER,
         )
-        return {"status": "success", "cheer_count": current_count + 1}
+        return {"status": "success", "cheer_count": updated_session["cheer_count"]}
     except HTTPException:
         raise
     except Exception as exc:

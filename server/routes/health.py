@@ -24,7 +24,7 @@ async def readyz():
         return {"status": "ready", "version": APP_VERSION, "environment": APP_ENV}
     except Exception as exc:
         log_route_exception(logger, "system.readyz", exc)
-        raise HTTPException(status_code=503, detail=f"Service not ready: {exc}")
+        raise HTTPException(status_code=503, detail="Service not ready")
 
 
 @router.get("/test-path", tags=["System"])

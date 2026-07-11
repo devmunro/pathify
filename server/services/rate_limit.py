@@ -1,5 +1,6 @@
 import asyncio
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from time import time
 
 from fastapi import HTTPException, Request
@@ -73,7 +74,7 @@ class MongoRateLimiter:
         current_time = now if now is not None else time()
         bucket_id = f"{action}:{key}"
         cutoff = current_time - window_seconds
-        expires_at = current_time + window_seconds
+        expires_at = datetime.fromtimestamp(current_time + window_seconds, tz=timezone.utc)
 
         updated = await db.rate_limits.find_one_and_update(
             {"_id": bucket_id},

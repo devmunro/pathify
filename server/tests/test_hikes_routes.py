@@ -121,6 +121,15 @@ class FakeCollection:
 
         return SimpleNamespace(matched_count=1, modified_count=1)
 
+    async def find_one_and_update(self, query, update, return_document=None):
+        self.last_find_one_and_update = (query, update, return_document)
+        doc = await self.find_one(query)
+        if not doc:
+            return None
+        for key, value in update.get("$inc", {}).items():
+            doc[key] = doc.get(key, 0) + value
+        return doc
+
     async def create_index(self, *args, **kwargs):
         return "ok"
 
@@ -292,6 +301,7 @@ class HikeRoutesTests(unittest.TestCase):
         self.assertEqual(public_live.title, "Live Trail")
         self.assertEqual(public_live.distance_km, 1.4)
         self.assertEqual(cheer["cheer_count"], 1)
+        self.assertEqual(self.fake_db.live_sessions.last_find_one_and_update[1], {"$inc": {"cheer_count": 1}})
         self.assertEqual(stopped["status"], "stopped")
 
     def test_user_planned_delete_requires_owner(self):
