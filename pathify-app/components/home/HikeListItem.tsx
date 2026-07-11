@@ -11,7 +11,6 @@ interface HikeListItemProps {
   userCoords?: UserCoordinates | null;
   toggleFave: (id: string) => void;
   isFaved: (id: string) => boolean;
-  isOffline?: boolean;
 }
 
 export const HikeListItem: React.FC<HikeListItemProps> = ({ 
@@ -20,20 +19,17 @@ export const HikeListItem: React.FC<HikeListItemProps> = ({
   userCoords, 
   toggleFave, 
   isFaved,
-  isOffline
 }) => {
   return (
     <TouchableOpacity style={styles.trailItem}>
-      <Image 
-        source={{ uri: index === 0 ? "https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1470&auto=format&fit=crop" : "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?q=80&w=1471&auto=format&fit=crop" }} 
-        style={styles.trailThumb} 
-      />
+      {trail.image_url ? (
+        <Image source={{ uri: trail.image_url }} style={styles.trailThumb} />
+      ) : (
+        <View style={[styles.trailThumb, styles.trailThumbPlaceholder]} />
+      )}
       <View style={styles.trailInfo}>
         <View style={styles.nameRow}>
           <Text style={styles.trailName} numberOfLines={1}>{trail.title}</Text>
-          {isOffline && (
-            <Ionicons name="cloud-done" size={14} color={THEME.primary} style={{ marginLeft: 4 }} />
-          )}
         </View>
         <Text style={styles.trailMeta}>
           {trail.distance_km?.toFixed(1)} km
@@ -68,6 +64,9 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: THEME.radius.md,
+  },
+  trailThumbPlaceholder: {
+    backgroundColor: THEME.surface_container,
   },
   trailInfo: {
     flex: 1,

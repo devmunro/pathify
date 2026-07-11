@@ -10,7 +10,6 @@ interface NearbyHikesListProps {
   locationPermitted: boolean;
   toggleFave: (id: string) => void;
   isFaved: (id: string) => boolean;
-  isOffline?: boolean;
 }
 
 export const NearbyHikesList: React.FC<NearbyHikesListProps> = ({ 
@@ -19,7 +18,6 @@ export const NearbyHikesList: React.FC<NearbyHikesListProps> = ({
   locationPermitted, 
   toggleFave, 
   isFaved,
-  isOffline
 }) => {
   return (
     <>
@@ -39,7 +37,6 @@ export const NearbyHikesList: React.FC<NearbyHikesListProps> = ({
             userCoords={userCoords}
             toggleFave={toggleFave}
             isFaved={isFaved}
-            isOffline={isOffline}
           />
         ))}
         {nearbyHikes.length === 0 && (

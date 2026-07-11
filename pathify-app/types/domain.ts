@@ -58,7 +58,8 @@ export type SavedHike = HikeSummary & {
   created_at: string;
 };
 
-export type ActivityItem = HikeSummary & {
+export type ActivityItem = Omit<HikeSummary, "difficulty"> & {
+  difficulty: number | null;
   type?: "recorded" | "planned";
   start_time: string;
 };

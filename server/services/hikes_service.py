@@ -259,6 +259,6 @@ def serialize_activity_item(hike_doc):
         elevation_gain_m=hike_doc.get("elevation_gain_m", 0.0),
         duration_minutes=duration_seconds / 60,
         start_time=hike_doc.get("start_time"),
-        difficulty=hike_doc.get("difficulty", 2),
+        difficulty=hike_doc.get("difficulty"),
         terrain_tags=hike_doc.get("terrain_tags", []),
     )

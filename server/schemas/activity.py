@@ -11,7 +11,7 @@ class ActivityItem(BaseModel):
     elevation_gain_m: float
     duration_minutes: float
     start_time: datetime
-    difficulty: int = 1  # 1-5
+    difficulty: Optional[int] = None
     terrain_tags: List[str] = []
     image_url: Optional[str] = None
 

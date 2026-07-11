@@ -42,7 +42,6 @@ export default function Home() {
     toggleFave,
     isFaved,
     refreshing,
-    isStale
   } = useHomeData();
 
   const startFeaturedHike = (trail: HikeSummary) => {
@@ -124,7 +123,6 @@ export default function Home() {
           onPress={startFeaturedHike}
           toggleFave={toggleFave}
           isFaved={isFaved}
-          isOffline={isStale}
         />
       </View>
 
@@ -134,7 +132,6 @@ export default function Home() {
         locationPermitted={locationPermitted}
         toggleFave={toggleFave}
         isFaved={isFaved}
-        isOffline={isStale}
       />
 
       <View style={{ height: 100 }} />

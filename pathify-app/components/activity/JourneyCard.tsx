@@ -21,8 +21,7 @@ interface JourneyCardProps {
  * Displays key metrics, date, and difficulty level.
  */
 export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
-  const diff = getDifficultyInfo(item.difficulty);
-  const imageUri = item.image_url || "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?q=80&w=1471&auto=format&fit=crop";
+  const diff = item.difficulty === null ? null : getDifficultyInfo(item.difficulty);
 
   return (
     <TouchableOpacity 
@@ -35,14 +34,12 @@ export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
         });
       }}
     >
-      <Image source={{ uri: imageUri }} style={styles.cardCover} />
+      {item.image_url ? <Image source={{ uri: item.image_url }} style={styles.cardCover} /> : <View style={[styles.cardCover, styles.cardCoverPlaceholder]} />}
       
       <View style={styles.cardContent}>
         <View style={styles.cardHeader}>
           <Text style={styles.cardTitle}>{item.title}</Text>
-          <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
-            <Text style={[styles.diffText, { color: diff.text }]}>{diff.label}</Text>
-          </View>
+          {diff && <View style={[styles.diffBadge, { backgroundColor: diff.color }]}><Text style={[styles.diffText, { color: diff.text }]}>{diff.label}</Text></View>}
         </View>
         
         <View style={styles.dateRow}>
@@ -100,6 +97,7 @@ const styles = StyleSheet.create({
     elevation: 4
   },
   cardCover: { width: "100%", height: 180 },
+  cardCoverPlaceholder: { backgroundColor: THEME.surface_container },
   cardContent: { padding: 20 },
   cardHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 },
   cardTitle: { 

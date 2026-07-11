@@ -347,6 +347,7 @@ class HikeRoutesTests(unittest.TestCase):
         self.assertEqual(activity.total_hikes, 1)
         self.assertEqual(len(activity.items), 1)
         self.assertEqual(activity.items[0].title, "Morning Loop")
+        self.assertIsNone(activity.items[0].difficulty)
 
     def test_invalid_hike_id_returns_400(self):
         with self.assertRaises(HTTPException) as exc:
