@@ -68,8 +68,7 @@ export default function HikeDetails() {
   const maxAltMeters = hike.path && hike.path.length ? Math.max(...hike.path.map((p: any) => p[2] || 0)) : elevationGain;
   const maxAltFeet = metersToFeet(maxAltMeters);
   const pace = distanceKm > 0 ? durationMins / distanceKm : 0;
-  const derivedDiff = (distanceKm < 5 && elevationGain < 150) ? 1 : (distanceKm > 15 || elevationGain > 500) ? 5 : 3;
-  const diff = getDifficultyInfo(hike.difficulty || derivedDiff);
+  const diff = hike.difficulty == null ? null : getDifficultyInfo(hike.difficulty);
 
   const StatCard = ({ icon, label, value, subValue }: any) => (
     <View style={styles.statCard}>
@@ -101,10 +100,7 @@ export default function HikeDetails() {
       }} />
 
       <ScrollView showsVerticalScrollIndicator={false}>
-        <Image 
-          source={{ uri: hike.image_url || "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?q=80&w=1471&auto=format&fit=crop" }} 
-          style={styles.cover} 
-        />
+        {hike.image_url ? <Image source={{ uri: hike.image_url }} style={styles.cover} /> : <View style={styles.cover} />}
         
         <View style={styles.content}>
           <View style={styles.titleRow}>
@@ -112,9 +108,11 @@ export default function HikeDetails() {
               <Text style={styles.title}>{hike.title}</Text>
               <Text style={styles.date}>{formatDate(hike.start_time, false)}</Text>
             </View>
-            <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
-               <Text style={[styles.diffText, { color: diff.text }]}>{diff.label}</Text>
-            </View>
+            {diff ? (
+              <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
+                <Text style={[styles.diffText, { color: diff.text }]}>{diff.label}</Text>
+              </View>
+            ) : null}
           </View>
 
 
@@ -149,18 +147,6 @@ export default function HikeDetails() {
                label="MAX ALTITUDE" 
                value={`${Math.round(maxAltFeet).toLocaleString()} ft`}
                subValue="Peak elevation"
-             />
-             <StatCard 
-               icon="flame-outline" 
-               label="EST. CALORIES" 
-               value={`${Math.round(distanceKm * 65)}`}
-               subValue="kcal burned"
-             />
-             <StatCard 
-               icon="fitness-outline" 
-               label="EFFORT LEVEL" 
-               value={diff.label}
-               subValue="Based on elevation"
              />
           </View>
 
@@ -204,7 +190,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     marginTop: 40
   },
-  cover: { width: '100%', height: 400 },
+  cover: { width: '100%', height: 280, backgroundColor: THEME.primary },
   content: { 
     padding: 24, 
     backgroundColor: THEME.surface, 

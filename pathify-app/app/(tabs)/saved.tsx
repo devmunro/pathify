@@ -5,7 +5,6 @@ import {
   StyleSheet, 
   FlatList, 
   TouchableOpacity, 
-  ImageBackground, 
   ActivityIndicator,
   RefreshControl
 } from "react-native";
@@ -244,14 +243,7 @@ export default function FavoriteRoutesScreen() {
         }
       })}
     >
-      <ImageBackground 
-        source={{ uri: item.savedType === "faved" 
-          ? "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1470&auto=format&fit=crop" 
-          : "https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1470&auto=format&fit=crop" 
-        }}
-        style={styles.cardImage}
-        imageStyle={{ borderRadius: THEME.radius.lg }}
-      >
+      <View style={styles.cardImage}>
         <View style={styles.cardOverlay}>
           {item.savedType === "faved" ? (
             <TouchableOpacity 
@@ -269,13 +261,15 @@ export default function FavoriteRoutesScreen() {
             </TouchableOpacity>
           )}
 
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{item.terrain_tags?.[0] || "MOUNTAIN TRAIL"}</Text>
-          </View>
+          {item.terrain_tags?.[0] ? (
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{item.terrain_tags[0]}</Text>
+            </View>
+          ) : null}
           
           <Text style={styles.cardTitle}>{item.title}</Text>
         </View>
-      </ImageBackground>
+      </View>
       
       {renderStats(item)}
     </TouchableOpacity>
@@ -291,8 +285,8 @@ export default function FavoriteRoutesScreen() {
         </View>
         <Text style={styles.subtitle}>
           {activeTab === "saved" 
-            ? "Your custom-tailored adventures and planned expeditions. Ready for your next deployment."
-            : "Your curated collection of breathtaking vistas and challenging summits. Hand-picked adventures ready for your next departure."
+            ? "Routes you have planned and saved."
+            : "Curated routes you have added to your favorites."
           }
         </Text>
       </View>
@@ -345,7 +339,7 @@ export default function FavoriteRoutesScreen() {
               </Text>
               <Text style={styles.emptyHint}>
                 {activeTab === "saved"
-                  ? "Routes you plan on the map will show up here, even when you are offline."
+                  ? "Routes you plan on the map will show up here after they are saved."
                   : "Heart the editor picks you love and they will be ready here for quick access."}
               </Text>
             </View>
@@ -415,7 +409,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1, 
     shadowRadius: 4 
   },
-  cardImage: { height: 260, justifyContent: "flex-end" },
+  cardImage: { height: 180, justifyContent: "flex-end", backgroundColor: THEME.primary },
   cardOverlay: { padding: 20, backgroundColor: THEME.scrim, flex: 1, justifyContent: "flex-end" },
   faveBtn: { 
     position: "absolute", 

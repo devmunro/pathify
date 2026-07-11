@@ -18,7 +18,7 @@ interface MapControlsProps {
   /** Whether the user is in route planning mode */
   isPlanning: boolean;
   setIsPlanning: (val: boolean) => void;
-  /** Whether planning waypoints should snap to trails */
+  /** Whether planning waypoints use the routing service or direct segments */
   isSnapToPath: boolean;
   setIsSnapToPath: (val: boolean) => void;
   /** Whether the statistics overlay is visible */
@@ -367,7 +367,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
               </View>
               <TouchableOpacity onPress={() => setIsSnapToPath(!isSnapToPath)} style={[styles.snapBadge, { backgroundColor: THEME.primary }]}>
                 <Ionicons name={isSnapToPath ? "trail-sign" : "analytics-outline"} size={14} color={THEME.on_primary} />
-                <Text style={styles.snapText}>{isSnapToPath ? "SNAP TO TRAIL" : "OFF-ROAD"}</Text>
+                <Text style={styles.snapText}>{isSnapToPath ? "ROUTED PATH" : "DIRECT PATH"}</Text>
               </TouchableOpacity>
             </View>
 

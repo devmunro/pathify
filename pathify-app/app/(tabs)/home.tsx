@@ -1,14 +1,6 @@
 import React from "react";
-import { 
-  View, 
-  ScrollView, 
-  StyleSheet, 
-  TouchableOpacity, 
-  RefreshControl,
-  TextInput
-} from "react-native";
+import { View, ScrollView, StyleSheet, RefreshControl } from "react-native";
 import { router } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHomeData } from "../../hooks/useHomeData";
 import { THEME } from "@/constants/Theme";
@@ -98,20 +90,6 @@ export default function Home() {
       <View style={styles.header}>
         <HomeHeader />
         
-        {/* Premium Search Bar Placeholder */}
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={20} color={THEME.text_dim} style={styles.searchIcon} />
-          <TextInput 
-            placeholder="Search trails, peaks, or regions..." 
-            placeholderTextColor={THEME.text_dim}
-            style={styles.searchInput}
-            editable={false} // Placeholder for now
-          />
-          <TouchableOpacity style={styles.filterBtn}>
-            <Ionicons name="options-outline" size={20} color={THEME.primary} />
-          </TouchableOpacity>
-        </View>
-
         <HomeHero userName={user?.name} />
         <QuickStartCard userCoords={userCoords} />
       </View>
@@ -150,29 +128,6 @@ const styles = StyleSheet.create({
   },
   header: {
     paddingHorizontal: 24,
-  },
-  searchContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: THEME.surface_container_high,
-    borderRadius: THEME.radius.md,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: THEME.outline_low,
-  },
-  searchIcon: {
-    marginRight: 12,
-  },
-  searchInput: {
-    flex: 1,
-    fontFamily: THEME.fonts.body,
-    fontSize: 14,
-    color: THEME.on_surface,
-  },
-  filterBtn: {
-    marginLeft: 12,
   },
   section: {
     paddingHorizontal: 24,

@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, StyleSheet } from "react-native";
 import { THEME } from "@/constants/Theme";
 import { HikeListItem } from "./HikeListItem";
 import type { HikeSummary, UserCoordinates } from "@/types/domain";
@@ -23,9 +23,6 @@ export const NearbyHikesList: React.FC<NearbyHikesListProps> = ({
     <>
       <View style={[styles.section, styles.nearbyHeader]}>
         <Text style={styles.sectionTitle}>Nearby Trails</Text>
-        <TouchableOpacity>
-          <Text style={styles.viewAll}>View All</Text>
-        </TouchableOpacity>
       </View>
 
       <View style={styles.nearbyList}>
@@ -67,11 +64,6 @@ const styles = StyleSheet.create({
     fontFamily: THEME.fonts.display,
     fontSize: 24,
     color: THEME.on_surface,
-  },
-  viewAll: {
-    fontFamily: THEME.fonts.body,
-    fontSize: 12,
-    color: THEME.text_dim,
   },
   nearbyList: {
     paddingHorizontal: 24,

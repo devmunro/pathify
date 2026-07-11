@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Image, TouchableOpacity, TextInput, Dimensions, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Dimensions, KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../utils/api';
@@ -78,9 +78,6 @@ export default function FinishHike() {
     });
 
     try {
-      const defaultDifficulty = (distanceKm < 5 && elevationGain < 150) ? 1 : 
-                                (distanceKm > 15 || elevationGain > 500) ? 5 : 3;
-
       const response = await api.hikes.create({
         title,
         description,
@@ -88,7 +85,6 @@ export default function FinishHike() {
         duration_minutes: durationSec / 60,
         elevation_gain_m: elevationGain,
         path: formattedPath,
-        difficulty: defaultDifficulty,
         is_completed: true,
         start_time: hikeStartDate.toISOString()
       });
@@ -141,10 +137,7 @@ export default function FinishHike() {
       }} />
 
       <ScrollView showsVerticalScrollIndicator={false}>
-        <Image 
-          source={{ uri: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1470&auto=format&fit=crop" }} 
-          style={styles.cover} 
-        />
+        <View style={styles.cover} />
         
         <View style={styles.content}>
           <View style={styles.header}>
@@ -213,12 +206,6 @@ export default function FinishHike() {
                value={averagePace > 0 && isFinite(averagePace) ? `${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, '0')}"` : "N/A"}
                subValue="min / km"
              />
-             <StatCard 
-               icon="flame-outline" 
-               label="EST. CALORIES" 
-               value={`${Math.round(distanceKm * 65)}`}
-               subValue="kcal burned"
-             />
           </View>
 
           <TouchableOpacity 
@@ -255,7 +242,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     marginTop: 40
   },
-  cover: { width: '100%', height: 300 },
+  cover: { width: '100%', height: 220, backgroundColor: THEME.primary },
   content: { 
     padding: 24, 
     backgroundColor: THEME.surface, 
