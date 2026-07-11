@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import unittest
@@ -9,6 +10,17 @@ TESTS_DIR = ROOT / "tests"
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run the Pathify backend test suite.")
+    parser.add_argument(
+        "--require-mongo-integration",
+        action="store_true",
+        help="fail unless the real-Mongo integration environment is enabled and no test is skipped",
+    )
+    args = parser.parse_args()
+
+    if args.require_mongo_integration and os.getenv("RUN_MONGO_INTEGRATION") != "1":
+        parser.error("--require-mongo-integration requires RUN_MONGO_INTEGRATION=1")
+
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
 
@@ -30,6 +42,11 @@ def main() -> int:
     print(f"Failed : {len(result.failures)}")
     print(f"Errors : {len(result.errors)}")
     print(f"Skipped: {len(result.skipped)}")
+
+    required_integration_missing = args.require_mongo_integration and bool(result.skipped)
+    if required_integration_missing:
+        print("Status : FAILED (required Mongo integration test was skipped)")
+        return 1
 
     if result.wasSuccessful():
         print("Status : OK")

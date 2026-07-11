@@ -93,7 +93,7 @@ jobs:
 
       - name: Run backend integration tests
         working-directory: server
-        run: python run_tests.py
+        run: python run_tests.py --require-mongo-integration
 
   build-android:
     name: Build Android (Production)
