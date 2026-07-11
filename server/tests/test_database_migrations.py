@@ -1,0 +1,56 @@
+import asyncio
+import unittest
+
+from services.database_migrations import (
+    COLLECTION_INDEXES,
+    COLLECTION_VALIDATORS,
+    MIGRATION_VERSION,
+    apply_database_schema,
+)
+
+
+class FakeCollection:
+    def __init__(self):
+        self.indexes = []
+        self.updates = []
+
+    async def create_index(self, keys, **options):
+        self.indexes.append((keys, options))
+
+    async def update_one(self, query, update, upsert=False):
+        self.updates.append((query, update, upsert))
+
+
+class FakeDatabase:
+    def __init__(self):
+        self.commands = []
+        self.collections = {}
+
+    async def command(self, command):
+        self.commands.append(command)
+
+    def __getitem__(self, name):
+        return self.collections.setdefault(name, FakeCollection())
+
+
+class DatabaseMigrationsTests(unittest.TestCase):
+    def test_dry_run_reports_complete_plan_without_writes(self):
+        database = FakeDatabase()
+        result = asyncio.run(apply_database_schema(database, dry_run=True))
+
+        self.assertEqual(result["status"], "dry-run")
+        self.assertEqual(result["validators"], len(COLLECTION_VALIDATORS))
+        self.assertEqual(result["indexes"], sum(len(indexes) for indexes in COLLECTION_INDEXES.values()))
+        self.assertEqual(database.commands, [])
+
+    def test_apply_creates_validators_indexes_and_migration_record(self):
+        database = FakeDatabase()
+        result = asyncio.run(apply_database_schema(database))
+
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(len(database.commands), len(COLLECTION_VALIDATORS))
+        self.assertTrue(all(command["validationLevel"] == "moderate" for command in database.commands))
+        self.assertEqual(len(database["live_sessions"].indexes), len(COLLECTION_INDEXES["live_sessions"]))
+        migration_update = database["pathify_schema_migrations"].updates[0]
+        self.assertEqual(migration_update[0]["version"], MIGRATION_VERSION)
+        self.assertTrue(migration_update[2])
