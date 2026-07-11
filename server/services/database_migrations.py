@@ -7,16 +7,55 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
 
-MIGRATION_VERSION = "20260711_01_schema_indexes"
+MIGRATION_VERSION = "20260711_02_schema_indexes"
 MIGRATIONS_COLLECTION = "pathify_schema_migrations"
 
+
+def _validator(required: list[str], properties: dict[str, Any]) -> dict[str, Any]:
+    return {"$jsonSchema": {"bsonType": "object", "required": required, "properties": properties}}
+
+
 COLLECTION_VALIDATORS: dict[str, dict[str, Any]] = {
-    "users": {"$jsonSchema": {"bsonType": "object", "properties": {"email": {"bsonType": "string"}}}},
-    "hikes": {"$jsonSchema": {"bsonType": "object", "properties": {"user_id": {"bsonType": "objectId"}, "start_time": {"bsonType": "date"}}}},
-    "user_routes": {"$jsonSchema": {"bsonType": "object", "properties": {"user_id": {"bsonType": "objectId"}, "created_at": {"bsonType": "date"}}}},
-    "editor_routes": {"$jsonSchema": {"bsonType": "object", "properties": {"start_location": {"bsonType": "object"}}}},
-    "live_sessions": {"$jsonSchema": {"bsonType": "object", "properties": {"share_id": {"bsonType": "string"}, "user_id": {"bsonType": "objectId"}}}},
-    "rate_limits": {"$jsonSchema": {"bsonType": "object", "properties": {"expires_at": {"bsonType": "date"}}}},
+    "users": _validator(["email"], {"email": {"bsonType": "string"}}),
+    "hikes": _validator(
+        ["user_id", "title", "start_time", "path"],
+        {
+            "user_id": {"bsonType": "objectId"},
+            "title": {"bsonType": "string"},
+            "start_time": {"bsonType": "date"},
+            "path": {"bsonType": "array"},
+        },
+    ),
+    "user_routes": _validator(
+        ["user_id", "title", "description", "path", "created_at"],
+        {
+            "user_id": {"bsonType": "objectId"},
+            "title": {"bsonType": "string"},
+            "description": {"bsonType": "string"},
+            "path": {"bsonType": "array"},
+            "created_at": {"bsonType": "date"},
+        },
+    ),
+    "editor_routes": _validator(
+        ["title", "description", "path"],
+        {
+            "title": {"bsonType": "string"},
+            "description": {"bsonType": "string"},
+            "path": {"bsonType": "array"},
+            "start_location": {"bsonType": "object"},
+        },
+    ),
+    "live_sessions": _validator(
+        ["user_id", "title", "start_time", "share_id", "is_live"],
+        {
+            "user_id": {"bsonType": "objectId"},
+            "title": {"bsonType": "string"},
+            "start_time": {"bsonType": "date"},
+            "share_id": {"bsonType": "string"},
+            "is_live": {"bsonType": "bool"},
+        },
+    ),
+    "rate_limits": _validator(["expires_at"], {"expires_at": {"bsonType": "date"}}),
 }
 
 COLLECTION_INDEXES: dict[str, list[tuple[list[tuple[str, int]], dict[str, Any]]]] = {
@@ -58,23 +97,66 @@ async def _apply_validator(database, collection_name: str, validator: dict[str, 
         )
 
 
+def _same_index_keys(existing: dict[str, Any], keys: list[tuple[str, Any]]) -> bool:
+    return list(existing.get("key", [])) == list(keys)
+
+
+def _compatible_index_options(existing: dict[str, Any], options: dict[str, Any]) -> bool:
+    return (
+        bool(existing.get("unique", False)) == bool(options.get("unique", False))
+        and existing.get("expireAfterSeconds") == options.get("expireAfterSeconds")
+    )
+
+
+async def _index_plan(database) -> tuple[list[tuple[Any, list[tuple[str, Any]], dict[str, Any]]], int]:
+    """Return indexes to create and count compatible legacy/current indexes."""
+    indexes_to_create = []
+    compatible_existing = 0
+
+    for collection_name, indexes in COLLECTION_INDEXES.items():
+        collection = database[collection_name]
+        try:
+            existing_indexes = await collection.index_information()
+        except OperationFailure as exc:
+            if exc.code != 26:  # NamespaceNotFound
+                raise
+            existing_indexes = {}
+
+        for keys, options in indexes:
+            same_key_indexes = [index for index in existing_indexes.values() if _same_index_keys(index, keys)]
+            if not same_key_indexes:
+                indexes_to_create.append((collection, keys, options))
+                continue
+            if any(_compatible_index_options(index, options) for index in same_key_indexes):
+                compatible_existing += 1
+                continue
+            raise RuntimeError(
+                f"Existing {collection_name} index for {keys!r} conflicts with required options; resolve it before migration"
+            )
+
+    return indexes_to_create, compatible_existing
+
+
 async def apply_database_schema(database, *, dry_run: bool = False) -> dict[str, int | str]:
     """Apply the bounded M0 database baseline without rewriting existing documents."""
+    indexes_to_create, compatible_existing = await _index_plan(database)
+    total_indexes = sum(len(indexes) for indexes in COLLECTION_INDEXES.values())
+
     if dry_run:
         return {
             "version": MIGRATION_VERSION,
             "validators": len(COLLECTION_VALIDATORS),
-            "indexes": sum(len(indexes) for indexes in COLLECTION_INDEXES.values()),
+            "indexes": total_indexes,
+            "indexes_to_create": len(indexes_to_create),
+            "compatible_existing_indexes": compatible_existing,
             "status": "dry-run",
         }
 
     for collection_name, validator in COLLECTION_VALIDATORS.items():
         await _apply_validator(database, collection_name, validator)
 
-    for collection_name, indexes in COLLECTION_INDEXES.items():
-        collection = database[collection_name]
-        for keys, options in indexes:
-            await collection.create_index(keys, **options)
+    for collection, keys, options in indexes_to_create:
+        await collection.create_index(keys, **options)
 
     await database[MIGRATIONS_COLLECTION].update_one(
         {"version": MIGRATION_VERSION},
@@ -84,6 +166,8 @@ async def apply_database_schema(database, *, dry_run: bool = False) -> dict[str,
     return {
         "version": MIGRATION_VERSION,
         "validators": len(COLLECTION_VALIDATORS),
-        "indexes": sum(len(indexes) for indexes in COLLECTION_INDEXES.values()),
+        "indexes": total_indexes,
+        "indexes_created": len(indexes_to_create),
+        "compatible_existing_indexes": compatible_existing,
         "status": "applied",
     }

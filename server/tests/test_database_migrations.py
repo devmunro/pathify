@@ -10,9 +10,13 @@ from services.database_migrations import (
 
 
 class FakeCollection:
-    def __init__(self):
+    def __init__(self, existing_indexes=None):
         self.indexes = []
         self.updates = []
+        self.existing_indexes = existing_indexes or {}
+
+    async def index_information(self):
+        return self.existing_indexes
 
     async def create_index(self, keys, **options):
         self.indexes.append((keys, options))
@@ -41,6 +45,8 @@ class DatabaseMigrationsTests(unittest.TestCase):
         self.assertEqual(result["status"], "dry-run")
         self.assertEqual(result["validators"], len(COLLECTION_VALIDATORS))
         self.assertEqual(result["indexes"], sum(len(indexes) for indexes in COLLECTION_INDEXES.values()))
+        self.assertEqual(result["indexes_to_create"], result["indexes"])
+        self.assertEqual(result["compatible_existing_indexes"], 0)
         self.assertEqual(database.commands, [])
 
     def test_apply_creates_validators_indexes_and_migration_record(self):
@@ -54,6 +60,34 @@ class DatabaseMigrationsTests(unittest.TestCase):
         migration_update = database["pathify_schema_migrations"].updates[0]
         self.assertEqual(migration_update[0]["version"], MIGRATION_VERSION)
         self.assertTrue(migration_update[2])
+
+    def test_apply_reuses_compatible_default_named_indexes(self):
+        database = FakeDatabase()
+        database.collections["editor_routes"] = FakeCollection(
+            {"start_location_2dsphere": {"key": [("start_location", "2dsphere")]}}
+        )
+        database.collections["live_sessions"] = FakeCollection(
+            {"share_id_1": {"key": [("share_id", 1)], "unique": True}}
+        )
+
+        result = asyncio.run(apply_database_schema(database))
+
+        self.assertEqual(result["compatible_existing_indexes"], 2)
+        created_editor_keys = [keys for keys, _ in database["editor_routes"].indexes]
+        created_live_keys = [keys for keys, _ in database["live_sessions"].indexes]
+        self.assertNotIn([("start_location", "2dsphere")], created_editor_keys)
+        self.assertNotIn([("share_id", 1)], created_live_keys)
+
+    def test_conflicting_existing_index_fails_before_validator_writes(self):
+        database = FakeDatabase()
+        database.collections["live_sessions"] = FakeCollection(
+            {"share_id_1": {"key": [("share_id", 1)], "unique": False}}
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "conflicts with required options"):
+            asyncio.run(apply_database_schema(database))
+
+        self.assertEqual(database.commands, [])
 
     def test_2dsphere_indexes_are_configured_correctly(self):
         # Verify hikes contains start_location 2dsphere index
