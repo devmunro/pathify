@@ -36,6 +36,21 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fadeAnim = useState(new Animated.Value(0))[0];
   const slideAnim = useState(new Animated.Value(-100))[0];
 
+  const hideToast = useCallback(() => {
+    Animated.parallel([
+      Animated.timing(fadeAnim, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(slideAnim, {
+        toValue: -100,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start(() => setVisible(false));
+  }, [fadeAnim, slideAnim]);
+
   const showToast = useCallback((msg: string, t: ToastType = "info", act?: ToastAction) => {
     setMessage(msg);
     setType(t);
@@ -54,25 +69,8 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }),
     ]).start();
 
-    setTimeout(() => {
-      hideToast();
-    }, 3000);
-  }, []);
-
-  const hideToast = useCallback(() => {
-    Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 0,
-        duration: 300,
-        useNativeDriver: true,
-      }),
-      Animated.timing(slideAnim, {
-        toValue: -100,
-        duration: 300,
-        useNativeDriver: true,
-      }),
-    ]).start(() => setVisible(false));
-  }, []);
+    setTimeout(hideToast, 3000);
+  }, [fadeAnim, hideToast, slideAnim]);
 
   const getIcon = () => {
     switch (type) {

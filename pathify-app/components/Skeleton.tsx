@@ -32,7 +32,7 @@ export const Skeleton: React.FC<SkeletonProps> = ({
         }),
       ])
     ).start();
-  }, []);
+  }, [pulseAnim]);
 
   return (
     <Animated.View 

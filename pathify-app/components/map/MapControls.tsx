@@ -158,7 +158,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
     } else {
       pulseAnim.setValue(1);
     }
-  }, [isRecording, isPaused]);
+  }, [isRecording, isPaused, pulseAnim]);
 
   const handleFinishPress = () => {
     Alert.alert(
