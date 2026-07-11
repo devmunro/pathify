@@ -1,15 +1,16 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from typing import Optional
 from datetime import datetime
 
 class UserBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    name: str
-    profile_picture: Optional[str] = None
-    bio: Optional[str] = None
-    location: Optional[str] = None
-    units: str = "metric"  # "metric" or "imperial"
-    faved_hike_ids: list[str] = []
+    name: str = Field(min_length=1, max_length=120)
+    profile_picture: Optional[str] = Field(default=None, max_length=2_048)
+    bio: Optional[str] = Field(default=None, max_length=1_000)
+    location: Optional[str] = Field(default=None, max_length=200)
+    units: str = Field(default="metric", pattern="^(metric|imperial)$")
+    faved_hike_ids: list[str] = Field(default_factory=list, max_length=1_000)
     role: str = "user"
 
 class UserCreate(UserBase):
@@ -18,11 +19,12 @@ class UserCreate(UserBase):
     google_id: Optional[str] = None
 
 class UserUpdate(BaseModel):
-    name: Optional[str] = None
-    profile_picture: Optional[str] = None
-    bio: Optional[str] = None
-    location: Optional[str] = None
-    units: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    profile_picture: Optional[str] = Field(default=None, max_length=2_048)
+    bio: Optional[str] = Field(default=None, max_length=1_000)
+    location: Optional[str] = Field(default=None, max_length=200)
+    units: Optional[str] = Field(default=None, pattern="^(metric|imperial)$")
 
 class UserOut(UserBase):
     id: str

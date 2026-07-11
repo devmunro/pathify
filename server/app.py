@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
-from core.config import ALLOWED_HOSTS, API_DOCS_ENABLED, CORS_ALLOWED_ORIGINS
+from core.config import ALLOWED_HOSTS, API_DOCS_ENABLED, CORS_ALLOWED_ORIGINS, MAX_REQUEST_BODY_BYTES
 from db import db
 from routes.auth import router as auth_router
 from routes.editor import router as editor_router
@@ -44,6 +44,10 @@ app.add_middleware(
 async def request_logging_middleware(request: Request, call_next):
     request_id = request.headers.get("x-request-id", str(uuid4()))
     request.state.request_id = request_id
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_REQUEST_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request body too large"})
+
     logger.info(
         "request.started request_id=%s method=%s path=%s",
         request_id,

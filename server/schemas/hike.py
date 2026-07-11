@@ -1,12 +1,19 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime, timezone
 from typing import List, Optional
-import uuid
 
-class GPSPoint(BaseModel):
-    lat: float
-    lng: float
-    altitude: Optional[float] = None  # Metres above sea level; None means unknown
+
+MAX_POINTS_PER_REQUEST = 2_000
+MAX_TAGS_PER_REQUEST = 20
+
+
+class StrictRequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+class GPSPoint(StrictRequestModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    altitude: Optional[float] = Field(default=None, ge=-500, le=10_000)
     timestamp: datetime
 
     model_config = {
@@ -15,11 +22,11 @@ class GPSPoint(BaseModel):
         }
     }
 
-class HikeCreate(BaseModel):
-    title: str
+class HikeCreate(StrictRequestModel):
+    title: str = Field(min_length=1, max_length=120)
     start_time: datetime
-    path: list[GPSPoint]
-    terrain_tags: List[str] = []
+    path: list[GPSPoint] = Field(min_length=1, max_length=MAX_POINTS_PER_REQUEST)
+    terrain_tags: List[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_REQUEST)
 
     model_config = {
         "json_schema_extra": {
@@ -34,10 +41,10 @@ class HikeCreate(BaseModel):
         }
     }
 
-class HikeUpdate(BaseModel):
+class HikeUpdate(StrictRequestModel):
     end_time: Optional[datetime] = None
-    path: Optional[List[GPSPoint]] = None  
-    terrain_tags: Optional[List[str]] = None
+    path: Optional[List[GPSPoint]] = Field(default=None, min_length=1, max_length=MAX_POINTS_PER_REQUEST)
+    terrain_tags: Optional[List[str]] = Field(default=None, max_length=MAX_TAGS_PER_REQUEST)
     is_live: Optional[bool] = None
 
     model_config = {
@@ -111,19 +118,19 @@ class HikeLiveOut(BaseModel):
     }
 
 
-class LiveSessionStart(BaseModel):
-    title: str
+class LiveSessionStart(StrictRequestModel):
+    title: str = Field(min_length=1, max_length=120)
     start_time: datetime
-    planned_route: List[GPSPoint] = []
-    terrain_tags: List[str] = []
+    planned_route: List[GPSPoint] = Field(default_factory=list, max_length=MAX_POINTS_PER_REQUEST)
+    terrain_tags: List[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_REQUEST)
 
 
-class LiveSessionUpdate(BaseModel):
+class LiveSessionUpdate(StrictRequestModel):
     latest_point: Optional[GPSPoint] = None
-    path: Optional[List[GPSPoint]] = None
-    planned_route: Optional[List[GPSPoint]] = None
-    distance_km: Optional[float] = None
-    elevation_gain_m: Optional[float] = None
+    path: Optional[List[GPSPoint]] = Field(default=None, min_length=1, max_length=MAX_POINTS_PER_REQUEST)
+    planned_route: Optional[List[GPSPoint]] = Field(default=None, max_length=MAX_POINTS_PER_REQUEST)
+    distance_km: Optional[float] = Field(default=None, ge=0, le=1_000)
+    elevation_gain_m: Optional[float] = Field(default=None, ge=0, le=20_000)
     is_live: Optional[bool] = None
 
 

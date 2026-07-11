@@ -1,5 +1,5 @@
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from core.config import (
     ACTIVITY_FEED_LIMIT,
@@ -229,7 +229,11 @@ async def cheer_live_session(share_id: str, request: Request):
 
 
 @router.get("/nearby", response_model=list[HikeOut])
-async def get_nearby_hikes(lat: float, lng: float, radius_km: float = 50.0):
+async def get_nearby_hikes(
+    lat: float = Query(ge=-90, le=90),
+    lng: float = Query(ge=-180, le=180),
+    radius_km: float = Query(default=50.0, gt=0, le=100),
+):
     try:
         hikes_cursor = db.hikes.find(build_nearby_query(lat, lng, radius_km))
         hikes = []

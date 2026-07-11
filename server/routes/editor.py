@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import ValidationError
 
 from core.config import EDITOR_NEARBY_LIMIT, EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
@@ -36,7 +36,11 @@ async def get_featured_hikes():
 
 
 @router.get("/nearby", response_model=List[EditorHikeOut])
-async def get_nearby_editor_hikes(lat: float, lng: float, radius_km: float = 100.0):
+async def get_nearby_editor_hikes(
+    lat: float = Query(ge=-90, le=90),
+    lng: float = Query(ge=-180, le=180),
+    radius_km: float = Query(default=100.0, gt=0, le=100),
+):
     """
     Finds curated editor hikes using GeoJSON.
     Requires a '2dsphere' index on 'start_location'.
