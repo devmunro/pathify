@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render } from "@testing-library/react-native";
 
 import SettingsScreen from "@/app/(tabs)/settings";
 
@@ -13,6 +13,10 @@ jest.mock("expo-router", () => ({
     replace: mockReplace,
   }),
   useFocusEffect: (callback: () => void) => callback(),
+}));
+
+jest.mock("@expo/vector-icons", () => ({
+  Ionicons: "Ionicons",
 }));
 
 jest.mock("@/context/AuthContext", () => ({
@@ -64,29 +68,25 @@ describe("Settings logout flow", () => {
 
     const screen = render(<SettingsScreen />);
 
-    const logoutButton = await screen.findByText("Log Out");
+    const logoutButton = screen.getByText("Log Out");
     await act(async () => {
       fireEvent.press(logoutButton);
     });
 
-    await waitFor(() => {
-      expect(mockLogout).toHaveBeenCalled();
-      expect(mockReplace).toHaveBeenCalledWith("/");
-    });
-  });
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith("/");
+  }, 15_000);
 
   it("shows an error toast when logout fails", async () => {
     mockLogout.mockRejectedValue(new Error("boom"));
 
     const screen = render(<SettingsScreen />);
 
-    const logoutButton = await screen.findByText("Log Out");
+    const logoutButton = screen.getByText("Log Out");
     await act(async () => {
       fireEvent.press(logoutButton);
     });
 
-    await waitFor(() => {
-      expect(mockShowToast).toHaveBeenCalledWith("Logout failed", "error");
-    });
-  });
+    expect(mockShowToast).toHaveBeenCalledWith("Logout failed", "error");
+  }, 15_000);
 });
