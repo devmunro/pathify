@@ -30,4 +30,27 @@ describe("logger", () => {
     expect(output).not.toContain("51.5074");
     expect(output).toContain("[REDACTED]");
   });
+
+  it("redacts share IDs, relative endpoints, and compact coordinate shapes", () => {
+    nodeEnvironment.NODE_ENV = "development";
+    const info = jest.spyOn(console, "info").mockImplementation();
+    let logger!: typeof import("@/utils/logger").logger;
+
+    jest.isolateModules(() => {
+      ({ logger } = jest.requireActual("@/utils/logger"));
+    });
+
+    logger.info("Live share telemetry", {
+      shareId: "capability-secret",
+      endpoint: "/hike/live/capability-secret/cheer",
+      location: { lat: 51.5074, lng: -0.1278 },
+      point: [51.5074, -0.1278],
+    });
+
+    const output = JSON.stringify(info.mock.calls);
+    for (const sensitiveValue of ["capability-secret", "51.5074", "-0.1278"]) {
+      expect(output).not.toContain(sensitiveValue);
+    }
+    expect(output).toContain("[REDACTED]");
+  });
 });

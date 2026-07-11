@@ -5,7 +5,7 @@ import re
 
 REDACTED = "[REDACTED]"
 SENSITIVE_KEY_PATTERN = re.compile(
-    r"(?:authorization|capability|email|location|coordinate|latitude|longitude|token|url|uri|path|route)",
+    r"(?:authorization|capability|email|location|coordinate|latitude|longitude|(?:^|[_-])(?:lat|lng)(?:$|[_-])|token|url|uri|path|route|share[_-]?id|endpoint)",
     re.IGNORECASE,
 )
 URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -71,10 +71,13 @@ def configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    root_logger = logging.getLogger()
-    if not any(isinstance(log_filter, SensitiveDataRedactionFilter) for handler in root_logger.handlers for log_filter in handler.filters):
-        for handler in root_logger.handlers:
-            handler.addFilter(SensitiveDataRedactionFilter())
+    for logger_name in ("", "uvicorn", "uvicorn.access", "uvicorn.error"):
+        target_logger = logging.getLogger(logger_name)
+        if not any(isinstance(log_filter, SensitiveDataRedactionFilter) for log_filter in target_logger.filters):
+            target_logger.addFilter(SensitiveDataRedactionFilter())
+        for handler in target_logger.handlers:
+            if not any(isinstance(log_filter, SensitiveDataRedactionFilter) for log_filter in handler.filters):
+                handler.addFilter(SensitiveDataRedactionFilter())
 
 
 def get_logger(name: str) -> logging.Logger:
