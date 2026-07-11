@@ -14,7 +14,7 @@ describe("logger", () => {
     let logger!: typeof import("@/utils/logger").logger;
 
     jest.isolateModules(() => {
-      ({ logger } = require("@/utils/logger"));
+      ({ logger } = jest.requireActual("@/utils/logger"));
     });
 
     logger.info("Shared https://pathify.example/live/capability-secret for hiker@example.com", {

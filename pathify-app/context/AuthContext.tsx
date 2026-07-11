@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, PathifyError } from "@/utils/api";
 import { clearStoredSession, readStoredSession } from "@/utils/authStorage";
 import type { StoredUser } from "@/types/domain";
@@ -19,19 +19,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isHydrating, setIsHydrating] = useState(true);
   const [user, setUser] = useState<StoredUser | null>(null);
 
-  const refreshSession = async () => {
+  const refreshSession = useCallback(async () => {
     const session = await readStoredSession();
     setUser(session.user);
-  };
+  }, []);
 
-  const completeLogin = async () => {
+  const completeLogin = useCallback(async () => {
     await refreshSession();
-  };
+  }, [refreshSession]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     await clearStoredSession();
     setUser(null);
-  };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -91,7 +91,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       completeLogin,
       logout,
     }),
-    [isHydrating, user]
+    [completeLogin, isHydrating, logout, refreshSession, user]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

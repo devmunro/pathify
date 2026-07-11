@@ -1,22 +1,16 @@
 import React from "react";
 import { 
   View, 
-  Text, 
   ScrollView, 
   StyleSheet, 
   TouchableOpacity, 
-  Image, 
-  ActivityIndicator,
-  ImageBackground,
   RefreshControl,
   TextInput
 } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { getDistance } from "../../utils/geo";
 import { useHomeData } from "../../hooks/useHomeData";
-import { Skeleton } from "../../components/Skeleton";
 import { THEME } from "@/constants/Theme";
 
 // Modular Components

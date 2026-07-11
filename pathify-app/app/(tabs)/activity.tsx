@@ -17,8 +17,7 @@ import { JourneyCard } from "../../components/activity/JourneyCard";
 import { EmptyActivity } from "../../components/activity/EmptyActivity";
 import { ActivitySkeleton } from "../../components/activity/ActivitySkeleton";
 import { ErrorState } from "../../components/common/ErrorState";
-import { api } from "../../utils/api";
-import { PathifyError } from "../../utils/api";
+import { api, PathifyError } from "../../utils/api";
 import { THEME } from "@/constants/Theme";
 import type { ActivityFeed, ActivityItem } from "@/types/domain";
 import { logger } from "@/utils/logger";
@@ -56,7 +55,7 @@ export default function ActivityScreen() {
     return false;
   }, [applyFeed]);
 
-  const loadData = async (isManualRefresh = false) => {
+  const loadData = React.useCallback(async (isManualRefresh = false) => {
     try {
       setError(null);
       if (isManualRefresh) {
@@ -80,12 +79,12 @@ export default function ActivityScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [applyFeed, loadCachedData]);
 
   useFocusEffect(
     React.useCallback(() => {
       loadData();
-    }, [])
+    }, [loadData])
   );
 
   const handleRefresh = async () => {

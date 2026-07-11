@@ -89,7 +89,7 @@ const getCachedData = async <T>(endpoint: string, isPrivate: boolean): Promise<T
       logger.debug("Using stale cache entry", { endpoint });
     }
     return data as T;
-  } catch (e) {
+  } catch {
     return null;
   }
 };
@@ -197,7 +197,6 @@ export const api = {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const text = await response.text();
         const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
         throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, errorType);
       }

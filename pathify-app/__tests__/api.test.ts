@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 
-import { api, PathifyError } from "@/utils/api";
+import { api } from "@/utils/api";
 
 describe("api auth", () => {
   beforeEach(async () => {

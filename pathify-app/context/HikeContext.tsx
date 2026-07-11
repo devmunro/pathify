@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { DeviceEventEmitter, Alert, Platform } from 'react-native';
+import React, { createContext, useCallback, useContext, useState, useEffect, useRef } from 'react';
+import { DeviceEventEmitter, Alert } from 'react-native';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as Haptics from 'expo-haptics';
@@ -56,6 +56,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentDistance, setCurrentDistance] = useState(0);
   const [startTime, setStartTime] = useState<number | null>(null);
   const [elapsedTime, setElapsedTime] = useState(0);
+  const elapsedTimeRef = useRef(0);
   const [lastUpdateTime, setLastUpdateTime] = useState<number>(Date.now());
   
   const lastLocation = useRef<number[] | null>(null);
@@ -64,6 +65,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [totalElevationGain, setTotalElevationGain] = useState(0);
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
+
+  useEffect(() => {
+    elapsedTimeRef.current = elapsedTime;
+  }, [elapsedTime]);
 
   // Load draft on mount
   useEffect(() => {
@@ -123,19 +128,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [isRecording, isPaused, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain, isInitializing]);
 
-  // Listen for location updates (foreground or background bridged)
-  useEffect(() => {
-    const subscription = DeviceEventEmitter.addListener(LOCATION_UPDATE_EVENT, (coords) => {
-      handleNewLocation(coords);
-    });
-    return () => subscription.remove();
-  }, [isRecording, isPaused]);
-
   // Timer logic for elapsed time (only active when not paused)
   useEffect(() => {
     if (isRecording && !isPaused) {
       // Calculate a "virtual" start time that accounts for time already elapsed
-      const virtualStartTime = Date.now() - (elapsedTime * 1000);
+      const virtualStartTime = Date.now() - (elapsedTimeRef.current * 1000);
       
       timerRef.current = setInterval(() => {
         const now = Date.now();
@@ -153,7 +150,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastHapticDistance = useRef(0);
   const lastHapticElevation = useRef(0);
 
-  const handleNewLocation = (coords: any) => {
+  const handleNewLocation = useCallback((coords: any) => {
     if (!isRecording || isPaused) return;
 
     const { longitude, latitude, altitude } = coords;
@@ -228,7 +225,12 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastHapticDistance.current = 0;
       lastHapticElevation.current = 0;
     }
-  };
+  }, [currentDistance, isPaused, isRecording, lastUpdateTime, totalElevationGain]);
+
+  useEffect(() => {
+    const subscription = DeviceEventEmitter.addListener(LOCATION_UPDATE_EVENT, handleNewLocation);
+    return () => subscription.remove();
+  }, [handleNewLocation]);
 
   const startRecording = async (initialPoint?: number[] | null) => {
     const { status: foreStatus } = await Location.requestForegroundPermissionsAsync();

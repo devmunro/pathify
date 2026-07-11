@@ -11,7 +11,6 @@ import {
   getDifficultyInfo 
 } from '../../utils/geo';
 import { THEME } from '@/constants/Theme';
-import { offlineManager, getBoundsFromPath } from '../../utils/offlineMaps';
 import { useToast } from '../../components/ToastProvider';
 import { logger } from '@/utils/logger';
 
@@ -38,7 +37,7 @@ export default function HikeDetails() {
       }
     };
     fetchHike();
-  }, [id]);
+  }, [id, showToast]);
 
 
 

@@ -51,7 +51,7 @@ export default function SettingsScreen() {
       await syncManager.processQueue();
       await checkSyncQueue();
       showToast("Sync completed!", "success");
-    } catch (e) {
+    } catch {
       showToast("Sync failed. Check your connection.", "error");
     } finally {
       setSyncing(false);
@@ -63,7 +63,7 @@ export default function SettingsScreen() {
       await syncManager.clearQueue();
       await checkSyncQueue();
       showToast("Sync queue cleared", "success");
-    } catch (e) {
+    } catch {
       showToast("Failed to clear sync queue", "error");
     }
   };
@@ -84,7 +84,7 @@ export default function SettingsScreen() {
       const cacheKeys = keys.filter(key => key.startsWith("pathify_cache_"));
       await AsyncStorage.multiRemove(cacheKeys);
       showToast("Cache cleared", "success");
-    } catch (e) {
+    } catch {
       showToast("Failed to clear cache", "error");
     }
   };

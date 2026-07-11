@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { 
   View, 
   Text, 
@@ -6,7 +6,6 @@ import {
   FlatList, 
   TouchableOpacity, 
   ImageBackground, 
-  Dimensions, 
   ActivityIndicator,
   RefreshControl
 } from "react-native";
@@ -15,19 +14,17 @@ import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useIsFocused } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { api } from "../../utils/api";
+import { api, PathifyError } from "../../utils/api";
 import { useToast } from "../../components/ToastProvider";
 import { THEME } from "@/constants/Theme";
 import { getDifficultyInfo } from "../../utils/geo";
 import { HomeHeader } from "../../components/home/HomeHeader";
 import { ErrorState } from "../../components/common/ErrorState";
-import { PathifyError } from "../../utils/api";
 import type { HikeSummary, SavedHike } from "@/types/domain";
 import { logger } from "@/utils/logger";
 import { refreshAppState } from "../../utils/appRefresh";
 import { APP_LIMITS } from "@/constants/appLimits";
 
-const { width } = Dimensions.get("window");
 
 /**
  * Saved Routes screen.
@@ -46,7 +43,7 @@ export default function FavoriteRoutesScreen() {
   const isFocused = useIsFocused();
   const { showToast } = useToast();
 
-  const shapeSavedHikes = (items: HikeSummary[], savedType: SavedHike["savedType"]): SavedHike[] =>
+  const shapeSavedHikes = useCallback((items: HikeSummary[], savedType: SavedHike["savedType"]): SavedHike[] =>
     items
       .map((h) => ({
         ...h,
@@ -54,9 +51,9 @@ export default function FavoriteRoutesScreen() {
         savedType,
       }))
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, savedType === "planned" ? APP_LIMITS.maxSavedRoutes : APP_LIMITS.maxFavoriteRoutes);
+      .slice(0, savedType === "planned" ? APP_LIMITS.maxSavedRoutes : APP_LIMITS.maxFavoriteRoutes), []);
 
-  const loadData = async (forceRefresh = false) => {
+  const loadData = useCallback(async (forceRefresh = false) => {
     try {
       // If we already have data for the active tab and it's not a force refresh, skip
       if (!forceRefresh) {
@@ -128,11 +125,11 @@ export default function FavoriteRoutesScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [activeTab, favedHikes.length, hasLoadedFaved, hasLoadedPlanned, plannedHikes.length, shapeSavedHikes, showToast]);
 
   useEffect(() => {
     if (isFocused) loadData();
-  }, [isFocused, activeTab]);
+  }, [isFocused, loadData]);
 
   const handleRefresh = async () => {
     await refreshAppState();
