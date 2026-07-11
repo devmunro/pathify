@@ -1,6 +1,6 @@
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -55,20 +55,26 @@ def build_start_location(path):
 
 def build_hike_document(hike, current_user):
     validate_gps_points(hike.path)
-    distance_km, elevation_m = calculate_metrics(hike.path)
+    calculated_distance_km, calculated_elevation_m = calculate_metrics(hike.path)
     now_utc = datetime.now(timezone.utc)
+    duration_minutes = hike.duration_minutes or 0.0
+    end_time = hike.start_time + timedelta(minutes=duration_minutes) if hike.is_completed else None
 
     return {
         "user_id": resolve_current_user_id(current_user),
         "title": hike.title,
+        "description": hike.description,
         "start_time": hike.start_time,
-        "end_time": None,
+        "end_time": end_time,
         "path": [point.model_dump() for point in hike.path],
         "start_location": build_start_location(hike.path),
         "cheers": [],
-        "distance_km": distance_km,
-        "elevation_gain_m": elevation_m,
+        "distance_km": hike.distance_km if hike.distance_km is not None else calculated_distance_km,
+        "duration_minutes": duration_minutes,
+        "elevation_gain_m": hike.elevation_gain_m if hike.elevation_gain_m is not None else calculated_elevation_m,
+        "difficulty": hike.difficulty,
         "terrain_tags": hike.terrain_tags,
+        "is_completed": hike.is_completed,
         "is_live": False,
         "share_id": None,
         "created_at": now_utc,
@@ -165,9 +171,13 @@ def build_live_session_update(payload):
 def serialize_hike_doc(hike_doc):
     hike_doc["id"] = str(hike_doc["_id"])
     hike_doc.setdefault("distance_km", 0.0)
+    hike_doc.setdefault("description", "")
+    hike_doc.setdefault("duration_minutes", 0.0)
     hike_doc.setdefault("elevation_gain_m", 0.0)
+    hike_doc.setdefault("difficulty", None)
     hike_doc.setdefault("terrain_tags", [])
     hike_doc.setdefault("is_live", False)
+    hike_doc.setdefault("is_completed", False)
     hike_doc.setdefault("share_id", None)
     hike_doc.setdefault("path", [])
     hike_doc.setdefault("cheers", [])

@@ -1,18 +1,18 @@
 from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional
 from datetime import datetime
-from .hike import GPSPoint
+from .hike import GPSPoint, GeoJSONPoint, Tag
 
 class EditorHikeBase(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=5_000)
     difficulty: int = Field(default=1, ge=1, le=5)
-    terrain_tags: List[str] = Field(default_factory=list, max_length=20)
+    terrain_tags: List[Tag] = Field(default_factory=list, max_length=20)
     estimated_duration_minutes: int = Field(ge=1, le=100_800)
     distance_km: float = Field(ge=0, le=2_000)
     elevation_gain_m: float = Field(ge=0, le=20_000)
     path: List[GPSPoint] = Field(min_length=1, max_length=2_000)
-    start_location: Optional[dict] = None # GeoJSON Point
+    start_location: Optional[GeoJSONPoint] = None
     image_url: Optional[str] = Field(default=None, max_length=2_048)
 
 class EditorHikeCreate(EditorHikeBase):

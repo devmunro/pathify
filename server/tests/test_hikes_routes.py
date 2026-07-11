@@ -224,18 +224,48 @@ class HikeRoutesTests(unittest.TestCase):
 
     def test_create_and_get_hike_for_owner(self):
         created = self.run_async(create_hike(self._sample_hike(), self.user))
-        hike_id = created["hike_id"]
+        hike_id = created.id
 
         fetched = self.run_async(get_hike(hike_id, self.user))
 
         self.assertEqual(fetched.title, "Morning Loop")
         self.assertEqual(fetched.terrain_tags, ["forest"])
 
+    def test_create_completed_hike_preserves_finish_fields(self):
+        hike = HikeCreate(
+            title="Completed loop",
+            description="Windy at the summit",
+            start_time=datetime(2026, 4, 2, 8, 0, tzinfo=timezone.utc),
+            path=[
+                {
+                    "lat": 51.5,
+                    "lng": -0.12,
+                    "altitude": 25.0,
+                    "timestamp": "2026-04-02T08:00:00Z",
+                }
+            ],
+            distance_km=4.2,
+            duration_minutes=72,
+            elevation_gain_m=280,
+            difficulty=3,
+            is_completed=True,
+        )
+
+        created = self.run_async(create_hike(hike, self.user))
+
+        self.assertEqual(created.description, "Windy at the summit")
+        self.assertEqual(created.distance_km, 4.2)
+        self.assertEqual(created.duration_minutes, 72)
+        self.assertEqual(created.elevation_gain_m, 280)
+        self.assertEqual(created.difficulty, 3)
+        self.assertTrue(created.is_completed)
+        self.assertEqual(created.end_time, datetime(2026, 4, 2, 9, 12, tzinfo=timezone.utc))
+
     def test_get_hike_blocks_non_owner(self):
         created = self.run_async(create_hike(self._sample_hike(), self.user))
 
         with self.assertRaises(HTTPException) as exc:
-            self.run_async(get_hike(created["hike_id"], self.other_user))
+            self.run_async(get_hike(created.id, self.other_user))
 
         self.assertEqual(exc.exception.status_code, 404)
 
@@ -252,42 +282,8 @@ class HikeRoutesTests(unittest.TestCase):
             ]
         )
 
-        result = self.run_async(update_hike(created["hike_id"], update, self.user))
-        fetched = self.run_async(get_hike(created["hike_id"], self.user))
-
-
-    def test_create_and_get_hike_for_owner(self):
-        created = self.run_async(create_hike(self._sample_hike(), self.user))
-        hike_id = created["hike_id"]
-
-        fetched = self.run_async(get_hike(hike_id, self.user))
-
-        self.assertEqual(fetched.title, "Morning Loop")
-        self.assertEqual(fetched.terrain_tags, ["forest"])
-
-    def test_get_hike_blocks_non_owner(self):
-        created = self.run_async(create_hike(self._sample_hike(), self.user))
-
-        with self.assertRaises(HTTPException) as exc:
-            self.run_async(get_hike(created["hike_id"], self.other_user))
-
-        self.assertEqual(exc.exception.status_code, 404)
-
-    def test_update_hike_recalculates_metrics(self):
-        created = self.run_async(create_hike(self._sample_hike(), self.user))
-        update = HikeUpdate(
-            path=[
-                {
-                    "lat": 51.501,
-                    "lng": -0.122,
-                    "altitude": 55.0,
-                    "timestamp": "2026-04-02T08:10:00Z",
-                }
-            ]
-        )
-
-        result = self.run_async(update_hike(created["hike_id"], update, self.user))
-        fetched = self.run_async(get_hike(created["hike_id"], self.user))
+        result = self.run_async(update_hike(created.id, update, self.user))
+        fetched = self.run_async(get_hike(created.id, self.user))
 
         self.assertEqual(result["status"], "updated")
         self.assertGreater(fetched.distance_km, 0.0)

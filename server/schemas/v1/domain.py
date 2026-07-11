@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 SCHEMA_VERSION = 1
@@ -71,9 +71,9 @@ class ContractDTO(BaseModel):
 
 
 class CoordinateDTO(ContractDTO):
-    lat: float
-    lng: float
-    altitude: float | None
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    altitude: float | None = Field(ge=-500, le=10_000)
 
 
 class UserDTO(ContractDTO):

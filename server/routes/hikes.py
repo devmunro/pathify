@@ -56,12 +56,13 @@ def _limit_cursor(cursor, limit: int):
     return cursor.limit(limit) if hasattr(cursor, "limit") else cursor
 
 
-@router.post("/hikes")
+@router.post("/hikes", response_model=HikeOut)
 async def create_hike(hike: HikeCreate, current_user=Depends(get_current_user_record)):
     try:
         hike_doc = build_hike_document(hike, current_user)
         result = await db.hikes.insert_one(hike_doc)
-        return {"hike_id": str(result.inserted_id)}
+        hike_doc["_id"] = result.inserted_id
+        return serialize_hike_doc(hike_doc)
     except HTTPException:
         raise
     except Exception as exc:

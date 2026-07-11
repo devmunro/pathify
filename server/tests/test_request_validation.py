@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from schemas.auth import GoogleLoginSchema
 from schemas.editor_hike import EditorHikeCreate
 from schemas.hike import HikeCreate
+from schemas.v1.domain import CoordinateDTO
 from schemas.user import UserUpdate
 
 
@@ -40,6 +41,44 @@ class RequestValidationTests(unittest.TestCase):
                 elevation_gain_m=-1,
                 path=[],
             )
+        with self.assertRaises(ValidationError):
+            HikeCreate(
+                title="Route",
+                start_time=datetime.now(timezone.utc),
+                path=[{"lat": 51, "lng": 0, "timestamp": datetime.now(timezone.utc)}],
+                terrain_tags=["x" * 65],
+            )
+        with self.assertRaises(ValidationError):
+            EditorHikeCreate(
+                title="Route",
+                description="x",
+                estimated_duration_minutes=60,
+                distance_km=1,
+                elevation_gain_m=10,
+                path=[{"lat": 51, "lng": 0, "timestamp": datetime.now(timezone.utc)}],
+                start_location={"type": "Point", "coordinates": [181, 0]},
+            )
+        with self.assertRaises(ValidationError):
+            CoordinateDTO(lat=91, lng=0, altitude=None)
+
+    def test_completed_hike_payload_is_accepted_without_field_loss(self):
+        hike = HikeCreate(
+            title="Morning loop",
+            description="Windy at the summit",
+            start_time=datetime.now(timezone.utc),
+            path=[{"lat": 51, "lng": 0, "altitude": 12, "timestamp": datetime.now(timezone.utc)}],
+            distance_km=4.2,
+            duration_minutes=72,
+            elevation_gain_m=280,
+            difficulty=3,
+            is_completed=True,
+        )
+
+        self.assertEqual(hike.description, "Windy at the summit")
+        self.assertEqual(hike.duration_minutes, 72)
+        self.assertEqual(hike.elevation_gain_m, 280)
+        self.assertEqual(hike.difficulty, 3)
+        self.assertTrue(hike.is_completed)
 
     def test_routes_reject_unknown_query_parameters(self):
         from fastapi.testclient import TestClient
@@ -57,4 +96,3 @@ class RequestValidationTests(unittest.TestCase):
         massive_payload = "A" * (1048576 + 1)
         response = client.post("/auth/login/google", content=massive_payload)
         self.assertEqual(response.status_code, 413)
-
