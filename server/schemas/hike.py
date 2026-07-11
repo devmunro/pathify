@@ -152,7 +152,7 @@ class LiveSessionStart(StrictRequestModel):
     title: str = Field(min_length=1, max_length=120)
     start_time: datetime
     planned_route: List[GPSPoint] = Field(default_factory=list, max_length=MAX_POINTS_PER_REQUEST)
-    terrain_tags: List[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_REQUEST)
+    terrain_tags: List[Tag] = Field(default_factory=list, max_length=MAX_TAGS_PER_REQUEST)
 
 
 class LiveSessionUpdate(StrictRequestModel):

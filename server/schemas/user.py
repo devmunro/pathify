@@ -1,6 +1,9 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from typing import Optional
+from typing import Annotated, Literal, Optional
 from datetime import datetime
+
+Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+
 
 class UserBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -10,13 +13,13 @@ class UserBase(BaseModel):
     bio: Optional[str] = Field(default=None, max_length=1_000)
     location: Optional[str] = Field(default=None, max_length=200)
     units: str = Field(default="metric", pattern="^(metric|imperial)$")
-    faved_hike_ids: list[str] = Field(default_factory=list, max_length=1_000)
-    role: str = "user"
+    faved_hike_ids: list[Identifier] = Field(default_factory=list, max_length=1_000)
+    role: Literal["user", "editor", "admin"] = "user"
 
 class UserCreate(UserBase):
-    password: Optional[str] = None
-    provider: str = "local"  # "google", "local", "dev"
-    google_id: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=1_024)
+    provider: Literal["google", "local", "dev"] = "local"
+    google_id: Optional[Identifier] = None
 
 class UserUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")

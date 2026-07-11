@@ -6,8 +6,8 @@ from pydantic import ValidationError
 from schemas.auth import GoogleLoginSchema
 from schemas.editor_hike import EditorHikeCreate
 from schemas.hike import HikeCreate
-from schemas.v1.domain import CoordinateDTO
-from schemas.user import UserUpdate
+from schemas.v1.domain import CoordinateDTO, HikeDTO, MetricDTO, MetricVersionDTO, PointDTO, RouteDTO, UserDTO
+from schemas.user import UserCreate, UserUpdate
 
 
 class RequestValidationTests(unittest.TestCase):
@@ -79,6 +79,43 @@ class RequestValidationTests(unittest.TestCase):
         self.assertEqual(hike.elevation_gain_m, 280)
         self.assertEqual(hike.difficulty, 3)
         self.assertTrue(hike.is_completed)
+
+    def test_every_canonical_dto_rejects_oversized_or_out_of_range_values(self):
+        from tests.test_domain_contract_v1 import CONTRACT_PATH, MODEL_TYPES
+        import json
+
+        examples = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["examples"]
+        invalid_payloads = {
+            CoordinateDTO: {**examples["CoordinateDTO"], "lat": 91},
+            UserDTO: {**examples["UserDTO"], "name": "x" * 121},
+            RouteDTO: {**examples["RouteDTO"], "terrain_tags": ["x" * 65]},
+            PointDTO: {**examples["PointDTO"], "sequence": -1},
+            MetricVersionDTO: {**examples["MetricVersionDTO"], "distance_algorithm": "x" * 65},
+            MetricDTO: {**examples["MetricDTO"], "distance_m": -1},
+            HikeDTO: {**examples["HikeDTO"], "notes": "x" * 5_001},
+        }
+
+        for model_type, payload in invalid_payloads.items():
+            with self.subTest(model=model_type.__name__), self.assertRaises(ValidationError):
+                model_type.model_validate(payload)
+
+        self.assertEqual(set(MODEL_TYPES), {model.__name__ for model in invalid_payloads})
+
+    def test_user_and_live_session_nested_strings_are_bounded(self):
+        from schemas.hike import LiveSessionStart
+
+        with self.assertRaises(ValidationError):
+            LiveSessionStart(
+                title="Live route",
+                start_time=datetime.now(timezone.utc),
+                terrain_tags=["x" * 65],
+            )
+        with self.assertRaises(ValidationError):
+            UserCreate(
+                email="hiker@example.com",
+                name="Hiker",
+                faved_hike_ids=["x" * 129],
+            )
 
     def test_routes_reject_unknown_query_parameters(self):
         from fastapi.testclient import TestClient

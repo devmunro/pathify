@@ -1,11 +1,17 @@
 from datetime import datetime
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 SCHEMA_VERSION = 1
+
+Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+ShortText = Annotated[str, Field(min_length=1, max_length=120)]
+LongText = Annotated[str, Field(max_length=5_000)]
+Tag = Annotated[str, Field(min_length=1, max_length=64)]
+VersionName = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class UnitSystem(str, Enum):
@@ -65,7 +71,7 @@ class ElevationSource(str, Enum):
 
 
 class ContractDTO(BaseModel):
-    """Exact v1 wire shape; endpoint size/range bounds are added by PATH-007."""
+    """Exact, bounded v1 wire shape."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -78,100 +84,100 @@ class CoordinateDTO(ContractDTO):
 
 class UserDTO(ContractDTO):
     schema_version: Literal[1]
-    id: str
-    email: str
-    name: str
-    profile_picture: str | None
-    bio: str | None
-    location: str | None
+    id: Identifier
+    email: Annotated[str, Field(min_length=3, max_length=320)]
+    name: ShortText
+    profile_picture: Annotated[str, Field(max_length=2_048)] | None
+    bio: Annotated[str, Field(max_length=1_000)] | None
+    location: Annotated[str, Field(max_length=200)] | None
     units: UnitSystem
     status: UserStatus
     role: UserRole
-    provider: str
+    provider: Annotated[str, Field(min_length=1, max_length=64)]
     created_at: datetime
     updated_at: datetime
 
 
 class RouteDTO(ContractDTO):
     schema_version: Literal[1]
-    id: str | None
-    client_route_id: str
-    owner_id: str
+    id: Identifier | None
+    client_route_id: Identifier
+    owner_id: Identifier
     visibility: RouteVisibility
     source: RouteSource
-    title: str
-    description: str | None
-    difficulty: int | None
-    terrain_tags: list[str]
-    geometry: list[CoordinateDTO]
-    geometry_version: str
-    estimated_distance_m: float | None
-    estimated_elevation_gain_m: float | None
-    estimated_duration_s: int | None
+    title: ShortText
+    description: LongText | None
+    difficulty: Annotated[int, Field(ge=1, le=5)] | None
+    terrain_tags: Annotated[list[Tag], Field(max_length=20)]
+    geometry: Annotated[list[CoordinateDTO], Field(min_length=1, max_length=2_000)]
+    geometry_version: VersionName
+    estimated_distance_m: Annotated[float, Field(ge=0, le=2_000_000)] | None
+    estimated_elevation_gain_m: Annotated[float, Field(ge=0, le=20_000)] | None
+    estimated_duration_s: Annotated[int, Field(ge=0, le=6_048_000)] | None
     created_at: datetime
     updated_at: datetime
 
 
 class PointDTO(ContractDTO):
     schema_version: Literal[1]
-    id: str
-    hike_id: str
-    device_session_id: str
-    sequence: int
-    segment_id: str
-    lat: float
-    lng: float
-    altitude: float | None
+    id: Identifier
+    hike_id: Identifier
+    device_session_id: Identifier
+    sequence: int = Field(ge=0, le=9_223_372_036_854_775_807)
+    segment_id: Identifier
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    altitude: float | None = Field(ge=-500, le=10_000)
     observed_at: datetime
     received_at: datetime
-    horizontal_accuracy_m: float | None
-    vertical_accuracy_m: float | None
-    speed_m_s: float | None
-    heading_degrees: float | None
+    horizontal_accuracy_m: float | None = Field(ge=0, le=100_000)
+    vertical_accuracy_m: float | None = Field(ge=0, le=100_000)
+    speed_m_s: float | None = Field(ge=0, le=500)
+    heading_degrees: float | None = Field(ge=0, le=360)
     accepted: bool | None
-    rejection_reason: str | None
-    processing_version: str | None
+    rejection_reason: Annotated[str, Field(max_length=256)] | None
+    processing_version: VersionName | None
 
 
 class MetricVersionDTO(ContractDTO):
-    distance_algorithm: str
-    elevation_algorithm: str
+    distance_algorithm: VersionName
+    elevation_algorithm: VersionName
     elevation_source: ElevationSource
-    moving_time_algorithm: str
-    simplification_algorithm: str
+    moving_time_algorithm: VersionName
+    simplification_algorithm: VersionName
     calculated_at: datetime
-    point_sequence: int | None
+    point_sequence: Annotated[int, Field(ge=0, le=9_223_372_036_854_775_807)] | None
 
 
 class MetricDTO(ContractDTO):
     schema_version: Literal[1]
     state: MetricState
-    distance_m: float
-    elapsed_time_s: int
-    moving_time_s: int
-    paused_time_s: int
-    elevation_gain_m: float
-    elevation_loss_m: float
-    highest_altitude_m: float | None
-    lowest_altitude_m: float | None
-    point_count: int
+    distance_m: float = Field(ge=0, le=2_000_000)
+    elapsed_time_s: int = Field(ge=0, le=6_048_000)
+    moving_time_s: int = Field(ge=0, le=6_048_000)
+    paused_time_s: int = Field(ge=0, le=6_048_000)
+    elevation_gain_m: float = Field(ge=0, le=20_000)
+    elevation_loss_m: float = Field(ge=0, le=20_000)
+    highest_altitude_m: float | None = Field(ge=-500, le=10_000)
+    lowest_altitude_m: float | None = Field(ge=-500, le=10_000)
+    point_count: int = Field(ge=0, le=100_000_000)
     version: MetricVersionDTO
 
 
 class HikeDTO(ContractDTO):
     schema_version: Literal[1]
-    id: str | None
-    client_hike_id: str
-    owner_id: str
-    route_id: str | None
-    route_version: str | None
-    title: str
-    notes: str | None
+    id: Identifier | None
+    client_hike_id: Identifier
+    owner_id: Identifier
+    route_id: Identifier | None
+    route_version: VersionName | None
+    title: ShortText
+    notes: LongText | None
     lifecycle: HikeLifecycle
     start_time: datetime
     end_time: datetime | None
     metrics: MetricDTO
-    latest_sequence: int | None
-    terrain_tags: list[str]
+    latest_sequence: Annotated[int, Field(ge=0, le=9_223_372_036_854_775_807)] | None
+    terrain_tags: Annotated[list[Tag], Field(max_length=20)]
     created_at: datetime
     updated_at: datetime
