@@ -11,6 +11,7 @@ import {
 } from '../../utils/geo';
 import { THEME } from '@/constants/Theme';
 import { logger } from '@/utils/logger';
+import { toApiRoutePoint, type RecordedRouteTuple } from '@/utils/routePoints';
 
 const { width, height } = Dimensions.get("window");
 
@@ -66,16 +67,13 @@ export default function FinishHike() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     
     // Transform path to object format expected by backend
-    const formattedPath = path.map((point: any, index: number) => {
-      const [lng, lat, altitude, timestamp] = point;
-      return {
-        lat,
-        lng,
-        altitude: altitude || 0,
-        // Fallback for points recorded before the timestamp fix
-        timestamp: timestamp || new Date(hikeStartDate.getTime() + (index * 1000)).toISOString()
-      };
-    });
+    const formattedPath = path.map((point: RecordedRouteTuple, index: number) =>
+      toApiRoutePoint(
+        point,
+        // Compatibility for recordings created before timestamps were added.
+        new Date(hikeStartDate.getTime() + (index * 1000)).toISOString(),
+      ),
+    );
 
     try {
       const response = await api.hikes.create({

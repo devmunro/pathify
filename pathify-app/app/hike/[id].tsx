@@ -13,13 +13,15 @@ import {
 import { THEME } from '@/constants/Theme';
 import { useToast } from '../../components/ToastProvider';
 import { logger } from '@/utils/logger';
+import { maximumKnownAltitude } from '@/utils/routePoints';
+import type { HikeSummary } from '@/types/domain';
 
 const { width, height } = Dimensions.get("window");
 
 export default function HikeDetails() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
-  const [hike, setHike] = useState<any>(null);
+  const [hike, setHike] = useState<HikeSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const { showToast } = useToast();
 
@@ -65,8 +67,8 @@ export default function HikeDetails() {
   const durationMins = hike.duration_minutes || 0;
 
   const feet = metersToFeet(elevationGain);
-  const maxAltMeters = hike.path && hike.path.length ? Math.max(...hike.path.map((p: any) => p[2] || 0)) : elevationGain;
-  const maxAltFeet = metersToFeet(maxAltMeters);
+  const maxAltMeters = maximumKnownAltitude(hike.path || []);
+  const maxAltFeet = maxAltMeters == null ? null : metersToFeet(maxAltMeters);
   const pace = distanceKm > 0 ? durationMins / distanceKm : 0;
   const diff = hike.difficulty == null ? null : getDifficultyInfo(hike.difficulty);
 
@@ -106,7 +108,7 @@ export default function HikeDetails() {
           <View style={styles.titleRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>{hike.title}</Text>
-              <Text style={styles.date}>{formatDate(hike.start_time, false)}</Text>
+              <Text style={styles.date}>{hike.start_time ? formatDate(hike.start_time, false) : "Date unavailable"}</Text>
             </View>
             {diff ? (
               <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
@@ -145,8 +147,8 @@ export default function HikeDetails() {
              <StatCard 
                icon="trending-up-outline" 
                label="MAX ALTITUDE" 
-               value={`${Math.round(maxAltFeet).toLocaleString()} ft`}
-               subValue="Peak elevation"
+               value={maxAltFeet == null ? "N/A" : `${Math.round(maxAltFeet).toLocaleString()} ft`}
+               subValue={maxAltFeet == null ? "No altitude recorded" : "Peak elevation"}
              />
           </View>
 
