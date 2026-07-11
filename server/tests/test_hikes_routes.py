@@ -40,11 +40,9 @@ from routes.hikes import (  # noqa: E402
     create_hike,
     create_user_planned_hike,
     delete_user_planned_hike,
-    enable_sharing,
     get_activity_feed,
     get_hike,
     get_live_session,
-    get_shared_hike,
     start_live_session,
     stop_live_session,
     update_hike,
@@ -257,20 +255,44 @@ class HikeRoutesTests(unittest.TestCase):
         result = self.run_async(update_hike(created["hike_id"], update, self.user))
         fetched = self.run_async(get_hike(created["hike_id"], self.user))
 
+
+    def test_create_and_get_hike_for_owner(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+        hike_id = created["hike_id"]
+
+        fetched = self.run_async(get_hike(hike_id, self.user))
+
+        self.assertEqual(fetched.title, "Morning Loop")
+        self.assertEqual(fetched.terrain_tags, ["forest"])
+
+    def test_get_hike_blocks_non_owner(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+
+        with self.assertRaises(HTTPException) as exc:
+            self.run_async(get_hike(created["hike_id"], self.other_user))
+
+        self.assertEqual(exc.exception.status_code, 404)
+
+    def test_update_hike_recalculates_metrics(self):
+        created = self.run_async(create_hike(self._sample_hike(), self.user))
+        update = HikeUpdate(
+            path=[
+                {
+                    "lat": 51.501,
+                    "lng": -0.122,
+                    "altitude": 55.0,
+                    "timestamp": "2026-04-02T08:10:00Z",
+                }
+            ]
+        )
+
+        result = self.run_async(update_hike(created["hike_id"], update, self.user))
+        fetched = self.run_async(get_hike(created["hike_id"], self.user))
+
         self.assertEqual(result["status"], "updated")
         self.assertGreater(fetched.distance_km, 0.0)
         self.assertGreater(fetched.elevation_gain_m, 0.0)
         self.assertEqual(len(fetched.path), 3)
-
-    def test_share_flow_and_public_lookup(self):
-        created = self.run_async(create_hike(self._sample_hike(), self.user))
-
-        share_payload = self.run_async(enable_sharing(created["hike_id"], self.user))
-        shared = self.run_async(get_shared_hike(share_payload["share_id"]))
-
-        self.assertTrue(share_payload["share_url"].endswith(share_payload["share_id"]))
-        self.assertEqual(shared.title, "Morning Loop")
-        self.assertTrue(shared.is_live)
 
     def test_live_session_flow_and_cheers(self):
         live = self.run_async(start_live_session(self._sample_live_session(), self.user))

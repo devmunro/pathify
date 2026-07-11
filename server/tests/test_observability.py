@@ -44,3 +44,36 @@ class SensitiveDataRedactionFilterTests(unittest.TestCase):
 
         self.assertIsNone(record.exc_info)
         self.assertNotIn("hiker@example.com", record.getMessage())
+
+    def test_redacts_coordinate_arrays_and_capability_paths(self):
+        # 1. Coordinate array
+        coords_array = [[51.5074, -0.1278], [51.5075, -0.1279]]
+        record = logging.LogRecord(
+            "pathify.test",
+            logging.INFO,
+            __file__,
+            1,
+            "coordinates log: %s",
+            (coords_array,),
+            None,
+        )
+        SensitiveDataRedactionFilter().filter(record)
+        rendered = record.getMessage()
+        self.assertNotIn("51.5074", rendered)
+        self.assertIn(REDACTED, rendered)
+
+        # 2. Capability path in relative URI path
+        cap_path = "/hike/live/secret-share-id/cheer"
+        record_path = logging.LogRecord(
+            "pathify.test",
+            logging.INFO,
+            __file__,
+            1,
+            "request path: %s",
+            (cap_path,),
+            None,
+        )
+        SensitiveDataRedactionFilter().filter(record_path)
+        rendered_path = record_path.getMessage()
+        self.assertNotIn("secret-share-id", rendered_path)
+        self.assertIn("/live/[REDACTED]/cheer", rendered_path)

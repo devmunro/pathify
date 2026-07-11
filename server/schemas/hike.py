@@ -16,11 +16,12 @@ class GPSPoint(StrictRequestModel):
     altitude: Optional[float] = Field(default=None, ge=-500, le=10_000)
     timestamp: datetime
 
-    model_config = {
-        "json_schema_extra": {
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
             "example": {"lat": 51.5074, "lng": -0.1278, "altitude": 45.2, "timestamp": "2025-09-29T13:42:01Z"}
         }
-    }
+    )
 
 class HikeCreate(StrictRequestModel):
     title: str = Field(min_length=1, max_length=120)
@@ -28,8 +29,9 @@ class HikeCreate(StrictRequestModel):
     path: list[GPSPoint] = Field(min_length=1, max_length=MAX_POINTS_PER_REQUEST)
     terrain_tags: List[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_REQUEST)
 
-    model_config = {
-        "json_schema_extra": {
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
             "example": {
                 "title": "Morning Walk",
                 "start_time": "2025-09-29T13:42:01Z",
@@ -39,7 +41,7 @@ class HikeCreate(StrictRequestModel):
                 "terrain_tags": ["Forest", "Hills"]
             }
         }
-    }
+    )
 
 class HikeUpdate(StrictRequestModel):
     end_time: Optional[datetime] = None
@@ -47,8 +49,9 @@ class HikeUpdate(StrictRequestModel):
     terrain_tags: Optional[List[str]] = Field(default=None, max_length=MAX_TAGS_PER_REQUEST)
     is_live: Optional[bool] = None
 
-    model_config = {
-        "json_schema_extra": {
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
             "example": {
                 "end_time": "2025-09-29T15:30:00Z",
                 "path": [
@@ -58,7 +61,7 @@ class HikeUpdate(StrictRequestModel):
                 "is_live": False
             }
         }
-    }
+    )
 
 class HikeOut(BaseModel):
     id: str

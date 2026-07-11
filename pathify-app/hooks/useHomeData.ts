@@ -115,14 +115,10 @@ export function useHomeData() {
           }
 
           setUserCoords(coords);
-          const { data, fromCache } = await api.get<HikeSummary[]>(
-            `/editor/nearby?lat=${coords.latitude}&lng=${coords.longitude}&radius_km=100`
-          );
-          setNearbyHikes(data.slice(0, APP_LIMITS.maxNearbyHikes));
-          stale = stale || fromCache;
+          setNearbyHikes([]);
         })
         .catch((err) => {
-          logger.warn("Nearby hikes fetch failed", err);
+          logger.warn("Nearby location lookup failed", err);
         });
 
       await Promise.allSettled([featuredPromise, nearbyPromise]);

@@ -5,17 +5,29 @@ import re
 
 REDACTED = "[REDACTED]"
 SENSITIVE_KEY_PATTERN = re.compile(
-    r"(?:authorization|capability|email|location|coordinate|latitude|longitude|token|url|uri)",
+    r"(?:authorization|capability|email|location|coordinate|latitude|longitude|token|url|uri|path|route)",
     re.IGNORECASE,
 )
 URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 EMAIL_PATTERN = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 COORDINATE_PATTERN = re.compile(r"\b-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+\b")
 BEARER_TOKEN_PATTERN = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
+CAPABILITY_PATH_PATTERN = re.compile(r"(/live/)[^/\s\?&]+", re.IGNORECASE)
+
+
+def is_coordinate_array(value) -> bool:
+    if isinstance(value, (list, tuple)):
+        if len(value) in (2, 3) and all(isinstance(x, (int, float)) for x in value):
+            return True
+        if len(value) > 0 and all(is_coordinate_array(x) for x in value):
+            return True
+    return False
 
 
 def redact_log_value(value):
     if isinstance(value, BaseException):
+        return REDACTED
+    if is_coordinate_array(value):
         return REDACTED
     if isinstance(value, dict):
         return {
@@ -32,6 +44,7 @@ def redact_log_value(value):
         value = URL_PATTERN.sub(REDACTED, value)
         value = EMAIL_PATTERN.sub(REDACTED, value)
         value = COORDINATE_PATTERN.sub(REDACTED, value)
+        value = CAPABILITY_PATH_PATTERN.sub(r"\1" + REDACTED, value)
         return BEARER_TOKEN_PATTERN.sub(REDACTED, value)
     if isinstance(value, (int, float, bool)) or value is None:
         return value

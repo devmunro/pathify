@@ -34,7 +34,7 @@ export const FeaturedHikeCard: React.FC<FeaturedHikeCardProps> = ({
       onPress={() => onPress(featuredHike)}
     >
       <ImageBackground 
-        source={{ uri: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1470&auto=format&fit=crop" }} 
+        source={{ uri: featuredHike.image_url || "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=1470&auto=format&fit=crop" }} 
         style={styles.featuredImage}
         imageStyle={{ borderRadius: THEME.radius.lg }}
       >
@@ -59,26 +59,28 @@ export const FeaturedHikeCard: React.FC<FeaturedHikeCardProps> = ({
               style={styles.faveBtnLarge} 
               onPress={(e) => { e.stopPropagation(); toggleFave(featuredHike.id); }}
             >
-              <Ionicons 
-                name={isFaved(featuredHike.id) ? "heart" : "heart-outline"} 
-                size={24} 
-                color={isFaved(featuredHike.id) ? THEME.error : THEME.surface_container_lowest} 
-              />
+               <Ionicons 
+                 name={isFaved(featuredHike.id) ? "heart" : "heart-outline"} 
+                 size={24} 
+                 color={isFaved(featuredHike.id) ? THEME.error : THEME.surface_container_lowest} 
+               />
             </TouchableOpacity>
 
-            <Text style={styles.featuredTitle}>{featuredHike.title || "The Emerald Ridge"}</Text>
-            <Text style={styles.featuredDesc} numberOfLines={2}>
-              {featuredHike.description || "A breathtaking journey through old-growth forests and alpine meadows."}
-            </Text>
+            <Text style={styles.featuredTitle}>{featuredHike.title}</Text>
+            {featuredHike.description && (
+              <Text style={styles.featuredDesc} numberOfLines={2}>
+                {featuredHike.description}
+              </Text>
+            )}
 
             <View style={styles.statsRow}>
               <View style={styles.statItem}>
                 <Text style={styles.statLabel}>DISTANCE</Text>
-                <Text style={styles.statValue}>{featuredHike.distance_km?.toFixed(1) || "12.4"} km</Text>
+                <Text style={styles.statValue}>{featuredHike.distance_km ? `${featuredHike.distance_km.toFixed(1)} km` : "N/A"}</Text>
               </View>
               <View style={styles.statItem}>
                 <Text style={styles.statLabel}>ELEVATION</Text>
-                <Text style={styles.statValue}>{featuredHike.elevation_gain_m?.toFixed(0) || "842"} m</Text>
+                <Text style={styles.statValue}>{featuredHike.elevation_gain_m !== undefined && featuredHike.elevation_gain_m !== null ? `${featuredHike.elevation_gain_m.toFixed(0)} m` : "N/A"}</Text>
               </View>
             </View>
          </View>

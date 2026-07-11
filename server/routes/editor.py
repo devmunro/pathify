@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
-from core.config import EDITOR_NEARBY_LIMIT, EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
+from core.config import EDITOR_WRITE_RATE_LIMIT_ATTEMPTS, EDITOR_WRITE_RATE_LIMIT_WINDOW_SECONDS
 from db import db
 from schemas.editor_hike import EditorHikeCreate, EditorHikeOut
 from services.observability import get_logger, log_audit_event, log_route_exception
@@ -32,39 +32,6 @@ async def get_featured_hikes():
         return results
     except Exception as exc:
         log_route_exception(logger, "editor.featured", exc)
-        raise HTTPException(status_code=500, detail="Internal server error")
-
-
-@router.get("/nearby", response_model=List[EditorHikeOut])
-async def get_nearby_editor_hikes(
-    lat: float = Query(ge=-90, le=90),
-    lng: float = Query(ge=-180, le=180),
-    radius_km: float = Query(default=100.0, gt=0, le=100),
-):
-    """
-    Finds curated editor hikes using GeoJSON.
-    Requires a '2dsphere' index on 'start_location'.
-    """
-    try:
-        query = {
-            "start_location": {
-                "$nearSphere": {
-                    "$geometry": {"type": "Point", "coordinates": [float(lng), float(lat)]},
-                    "$maxDistance": float(radius_km) * 1000,
-                }
-            }
-        }
-        hikes = await db.editor_routes.find(query).to_list(length=EDITOR_NEARBY_LIMIT)
-        results = []
-        for hike_doc in hikes:
-            try:
-                hike_doc["id"] = str(hike_doc["_id"])
-                results.append(EditorHikeOut(**hike_doc))
-            except ValidationError as exc:
-                logger.warning("editor.invalid_nearby_hike hike_id=%s error=%s", hike_doc.get("_id"), exc)
-        return results
-    except Exception as exc:
-        log_route_exception(logger, "editor.nearby", exc)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

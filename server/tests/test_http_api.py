@@ -48,7 +48,11 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertIn("version", payload)
 
-    def test_nearby_route_rejects_invalid_coordinate_bounds(self):
+    def test_deleted_nearby_routes_return_404(self):
         client = TestClient(app)
-        response = client.get("/editor/nearby", params={"lat": 91, "lng": 0})
-        self.assertEqual(response.status_code, 422)
+        response = client.get("/hike/nearby", params={"lat": 0, "lng": 0})
+        self.assertEqual(response.status_code, 404)
+
+        response = client.get("/editor/nearby", params={"lat": 0, "lng": 0})
+        self.assertEqual(response.status_code, 404)
+

@@ -36,7 +36,7 @@ _install_email_validator_stub()
 
 from routes.auth import dev_login  # noqa: E402
 from routes.editor import create_editor_hike  # noqa: E402
-from routes.hikes import create_hike, enable_sharing, get_activity_feed  # noqa: E402
+from routes.hikes import create_hike, get_activity_feed  # noqa: E402
 from routes.user import get_faved_hikes, get_me, toggle_fave_hike  # noqa: E402
 from schemas.editor_hike import EditorHikeCreate  # noqa: E402
 from schemas.hike import HikeCreate  # noqa: E402
@@ -239,10 +239,7 @@ class ApiFlowTests(unittest.TestCase):
                 current_user,
             )
         )
-        share = self.run_async(enable_sharing(created["hike_id"], current_user))
         activity = self.run_async(get_activity_feed(current_user))
-
-        self.assertTrue(share["share_id"])
         self.assertEqual(activity.total_hikes, 1)
         self.assertEqual(activity.items[0].title, "Morning Circuit")
 

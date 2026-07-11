@@ -54,3 +54,22 @@ class DatabaseMigrationsTests(unittest.TestCase):
         migration_update = database["pathify_schema_migrations"].updates[0]
         self.assertEqual(migration_update[0]["version"], MIGRATION_VERSION)
         self.assertTrue(migration_update[2])
+
+    def test_2dsphere_indexes_are_configured_correctly(self):
+        # Verify hikes contains start_location 2dsphere index
+        hikes_indexes = COLLECTION_INDEXES["hikes"]
+        hikes_geo_index = [idx for idx in hikes_indexes if idx[0] == [("start_location", "2dsphere")]]
+        self.assertEqual(len(hikes_geo_index), 1)
+        self.assertEqual(hikes_geo_index[0][1].get("name"), "hikes_start_location")
+
+        # Verify user_routes contains start_location 2dsphere index
+        user_routes_indexes = COLLECTION_INDEXES["user_routes"]
+        user_routes_geo_index = [idx for idx in user_routes_indexes if idx[0] == [("start_location", "2dsphere")]]
+        self.assertEqual(len(user_routes_geo_index), 1)
+        self.assertEqual(user_routes_geo_index[0][1].get("name"), "user_routes_start_location")
+
+        # Verify editor_routes contains start_location 2dsphere index
+        editor_routes_indexes = COLLECTION_INDEXES["editor_routes"]
+        editor_routes_geo_index = [idx for idx in editor_routes_indexes if idx[0] == [("start_location", "2dsphere")]]
+        self.assertEqual(len(editor_routes_geo_index), 1)
+        self.assertEqual(editor_routes_geo_index[0][1].get("name"), "editor_routes_start_location")

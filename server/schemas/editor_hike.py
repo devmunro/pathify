@@ -13,6 +13,7 @@ class EditorHikeBase(BaseModel):
     elevation_gain_m: float = Field(ge=0, le=20_000)
     path: List[GPSPoint] = Field(min_length=1, max_length=2_000)
     start_location: Optional[dict] = None # GeoJSON Point
+    image_url: Optional[str] = Field(default=None, max_length=2_048)
 
 class EditorHikeCreate(EditorHikeBase):
     model_config = ConfigDict(extra="forbid")

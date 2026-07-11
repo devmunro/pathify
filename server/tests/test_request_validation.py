@@ -40,3 +40,21 @@ class RequestValidationTests(unittest.TestCase):
                 elevation_gain_m=-1,
                 path=[],
             )
+
+    def test_routes_reject_unknown_query_parameters(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        client = TestClient(app)
+        response = client.get("/healthz", params={"unexpected_param": "1"})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("unexpected_param", response.json()["detail"])
+
+    def test_payload_exceeding_max_bytes_returns_413(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        client = TestClient(app)
+        # Create a massive body payload exceeding 1 MiB
+        massive_payload = "A" * (1048576 + 1)
+        response = client.post("/auth/login/google", content=massive_payload)
+        self.assertEqual(response.status_code, 413)
+

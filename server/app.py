@@ -44,9 +44,46 @@ app.add_middleware(
 async def request_logging_middleware(request: Request, call_next):
     request_id = request.headers.get("x-request-id", str(uuid4()))
     request.state.request_id = request_id
-    content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > MAX_REQUEST_BODY_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "Request body too large"})
+
+    # 1. Enforce body size limits on raw stream (to catch chunked bypass)
+    body_bytes = bytearray()
+    try:
+        async for chunk in request.stream():
+            body_bytes.extend(chunk)
+            if len(body_bytes) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "Request body too large"})
+    except Exception as exc:
+        logger.error("Error reading request stream request_id=%s error=%s", request_id, exc)
+        return JSONResponse(status_code=400, content={"detail": "Bad request"})
+
+    async def receive():
+        return {"type": "http.request", "body": bytes(body_bytes), "more_body": False}
+    request._receive = receive
+
+    # 2. Enforce query parameter validation
+    if request.query_params:
+        from starlette.routing import Match
+
+        def find_route(routes, scope):
+            for r in routes:
+                match, child_scope = r.matches(scope)
+                if match == Match.FULL:
+                    return r
+                elif match == Match.PARTIAL and hasattr(r, "routes"):
+                    sub_r = find_route(r.routes, child_scope)
+                    if sub_r:
+                        return sub_r
+            return None
+
+        route = find_route(request.app.routes, request.scope)
+        if route and hasattr(route, "dependant") and route.dependant:
+            allowed_params = {q.name for q in route.dependant.query_params}
+            extra_params = set(request.query_params.keys()) - allowed_params
+            if extra_params:
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": f"Unknown query parameter(s): {', '.join(extra_params)}"}
+                )
 
     logger.info(
         "request.started request_id=%s method=%s path=%s",
@@ -115,10 +152,8 @@ app.include_router(health_router, tags=["System"])
 @app.on_event("startup")
 async def startup_db_client():
     validate_runtime_config()
-    await db.editor_routes.create_index([("start_location", "2dsphere")])
-    await db.hikes.create_index([("start_location", "2dsphere")])
-    await db.user_routes.create_index([("start_location", "2dsphere")])
-    await db.live_sessions.create_index("share_id", unique=True)
+    from services.database_migrations import apply_database_schema
+    await apply_database_schema(db)
     logger.info("startup.indices_verified")
 
 

@@ -21,8 +21,14 @@ COLLECTION_VALIDATORS: dict[str, dict[str, Any]] = {
 
 COLLECTION_INDEXES: dict[str, list[tuple[list[tuple[str, int]], dict[str, Any]]]] = {
     "users": [([("email", ASCENDING)], {"name": "users_email"})],
-    "hikes": [([("user_id", ASCENDING), ("start_time", DESCENDING)], {"name": "hikes_owner_start_time"})],
-    "user_routes": [([("user_id", ASCENDING), ("created_at", DESCENDING)], {"name": "user_routes_owner_created_at"})],
+    "hikes": [
+        ([("user_id", ASCENDING), ("start_time", DESCENDING)], {"name": "hikes_owner_start_time"}),
+        ([("start_location", "2dsphere")], {"name": "hikes_start_location"}),
+    ],
+    "user_routes": [
+        ([("user_id", ASCENDING), ("created_at", DESCENDING)], {"name": "user_routes_owner_created_at"}),
+        ([("start_location", "2dsphere")], {"name": "user_routes_start_location"}),
+    ],
     "editor_routes": [([("start_location", "2dsphere")], {"name": "editor_routes_start_location"})],
     "live_sessions": [
         ([("share_id", ASCENDING)], {"name": "live_sessions_share_id", "unique": True}),

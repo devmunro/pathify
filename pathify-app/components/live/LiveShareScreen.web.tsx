@@ -12,32 +12,7 @@ import { transformPath } from "../../utils/geo";
 import type { LiveSession } from "../../types/domain";
 
 const MAP_STYLE = "https://demotiles.maplibre.org/style.json";
-const DEMO_SHARE_ID = "demo";
 const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || "";
-const DEMO_SESSION: LiveSession = {
-  title: "Helvellyn Ridge Test",
-  start_time: "2026-04-25T09:15:00.000Z",
-  distance_km: 6.8,
-  elevation_gain_m: 524,
-  planned_route: [
-    { lng: -3.0187, lat: 54.5266, altitude: 290, timestamp: "2026-04-25T09:15:00.000Z" },
-    { lng: -3.0158, lat: 54.5312, altitude: 410, timestamp: "2026-04-25T09:25:00.000Z" },
-    { lng: -3.0107, lat: 54.5368, altitude: 560, timestamp: "2026-04-25T09:38:00.000Z" },
-    { lng: -3.0062, lat: 54.5409, altitude: 690, timestamp: "2026-04-25T09:52:00.000Z" },
-    { lng: -3.0013, lat: 54.5447, altitude: 810, timestamp: "2026-04-25T10:05:00.000Z" },
-    { lng: -2.9979, lat: 54.5475, altitude: 902, timestamp: "2026-04-25T10:16:00.000Z" },
-  ],
-  path: [
-    { lng: -3.0187, lat: 54.5266, altitude: 290, timestamp: "2026-04-25T09:15:00.000Z" },
-    { lng: -3.0168, lat: 54.5298, altitude: 360, timestamp: "2026-04-25T09:22:00.000Z" },
-    { lng: -3.0137, lat: 54.5339, altitude: 470, timestamp: "2026-04-25T09:34:00.000Z" },
-    { lng: -3.0105, lat: 54.5371, altitude: 585, timestamp: "2026-04-25T09:47:00.000Z" },
-    { lng: -3.0068, lat: 54.5401, altitude: 670, timestamp: "2026-04-25T10:01:00.000Z" },
-  ],
-  terrain_tags: ["ridge", "fell", "rocky"],
-  is_live: true,
-  cheer_count: 14,
-};
 
 function getBounds(points: number[][]): LngLatBoundsLike | null {
   if (points.length === 0) return null;
@@ -104,11 +79,6 @@ export default function LiveShareScreenWeb() {
 
   const loadSession = React.useCallback(async () => {
     if (!shareId || typeof shareId !== "string") return;
-    if (shareId === DEMO_SHARE_ID) {
-      setLiveSession(DEMO_SESSION);
-      setErrorMessage(null);
-      return;
-    }
     try {
       const session = await fetchPublicLiveShare(shareId);
       setLiveSession(session);
@@ -124,7 +94,7 @@ export default function LiveShareScreenWeb() {
   }, [loadSession]);
 
   React.useEffect(() => {
-    if (!shareId || typeof shareId !== "string" || shareId === DEMO_SHARE_ID) return;
+    if (!shareId || typeof shareId !== "string") return;
     const intervalId = setInterval(() => {
       void loadSession();
     }, 8000);
@@ -171,13 +141,10 @@ export default function LiveShareScreenWeb() {
 
   const handleCheer = async () => {
     if (!shareId || typeof shareId !== "string") return;
-    if (shareId === DEMO_SHARE_ID) {
-      setLiveSession((session) => (session ? { ...session, cheer_count: session.cheer_count + 1 } : session));
-      return;
-    }
     const response = await postPublicCheer(shareId);
     setLiveSession((session) => (session ? { ...session, cheer_count: response.cheer_count } : session));
   };
+
 
   const handleRefresh = async () => {
     setRefreshing(true);
