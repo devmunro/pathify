@@ -7,6 +7,45 @@ on:
   workflow_dispatch:
 
 jobs:
+  backend-mongo-integration:
+    name: Backend Mongo Integration
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      MONGODB_URI: mongodb://localhost:27017/pathify
+      JWT_SECRET: ci-test-secret
+      GOOGLE_CLIENT_ID: ci-google-client
+      RUN_MONGO_INTEGRATION: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend dependencies
+        working-directory: server
+        run: pip install -r requirements.txt
+
+      - name: Apply Mongo schema baseline
+        working-directory: server
+        run: python -m scripts.apply_database_schema
+
+      - name: Run backend integration tests
+        working-directory: server
+        run: python run_tests.py
+
   build-android:
     name: Build Android (Production)
     runs-on: ubuntu-latest
