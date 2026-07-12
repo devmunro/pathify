@@ -48,3 +48,7 @@ Pathify is a privacy-respecting, offline-first GPS route tracker and hike sharin
 - **Targeted Validation:** Run targeted lint, type, and test checks before declaring work complete.
 - **Report Honestly:** Always report test failures, manual device checkpoints, and risk limits in the completion report.
 - **Do Not Autoclose:** Never mark an issue complete without fulfilling all acceptance criteria.
+
+## 9. CI/CD and Branch Protection Policy (PATH-011)
+- **Automatic CI Verification:** Every push or PR to `develop` must trigger and pass the `Expo Production Build` Actions workflow.
+- **Plan Restraints Fallback:** Due to GitHub 403 API limitations on private repositories under the free plan, branch protection must be manually verified. PRs must not be merged until the GitHub Actions run for the PR commit is fully green. See [ci-cd-branch-protection.md](file:///c:/Users/jerry/Documents/MAIN/2026/Pathify/docs/runbooks/ci-cd-branch-protection.md) for details.
