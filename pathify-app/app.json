@@ -57,10 +57,12 @@
         "expo-location",
         {
           "locationAlwaysAndWhenInUsePermission": "Allow Pathify to use your location even when the app is in the background.",
+          "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true,
