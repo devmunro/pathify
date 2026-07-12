@@ -1,5 +1,13 @@
-import type { HikeLifecycle } from "@/types/contracts/v1";
+import type { HikeDTO, HikeLifecycle, PointDTO } from "@/types/contracts/v1";
 import { validateObservedPoint } from "@/utils/recording/pointValidation";
+import {
+  calculateCumulativeMetrics,
+  DISTANCE_ALGORITHM_VERSION,
+  ELEVATION_ALGORITHM_VERSION,
+  MOVING_TIME_ALGORITHM_VERSION,
+  type MetricEvent,
+  type MetricPoint,
+} from "@/utils/recording/metrics";
 
 export type SqlResult = { changes: number; lastInsertRowId: number };
 
@@ -10,6 +18,7 @@ export type RecordingTransaction = {
 
 export type RecordingDatabase = RecordingTransaction & {
   getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null>;
+  getAllAsync<T>(sql: string, ...params: unknown[]): Promise<T[]>;
   withExclusiveTransactionAsync(task: (transaction: RecordingTransaction) => Promise<void>): Promise<void>;
 };
 
@@ -93,6 +102,51 @@ export type SegmentTransitionInput = {
   metadata?: Record<string, unknown>;
 };
 
+type LocalHikeRow = {
+  client_hike_id: string;
+  server_hike_id: string | null;
+  owner_id: string | null;
+  route_id: string | null;
+  lifecycle: HikeLifecycle;
+  title: string;
+  notes: string | null;
+  started_at: string;
+  finished_at: string | null;
+  latest_sequence: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type LocalPointRow = {
+  id: number;
+  hike_id: string;
+  device_session_id: string;
+  sequence: number;
+  segment_id: string;
+  latitude: number;
+  longitude: number;
+  altitude_m: number | null;
+  observed_at: string;
+  received_at: string;
+  horizontal_accuracy_m: number | null;
+  vertical_accuracy_m: number | null;
+  speed_m_s: number | null;
+  heading_degrees: number | null;
+  accepted: number | null;
+  rejection_reason: string | null;
+  processing_version: string | null;
+};
+
+type LocalSegmentEventRow = Pick<MetricEvent, "eventType" | "occurredAt"> & {
+  event_type: MetricEvent["eventType"];
+  occurred_at: string;
+};
+
+export type LocalHikeSnapshot = {
+  hike: HikeDTO;
+  points: PointDTO[];
+};
+
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
   constructor(private readonly database: RecordingDatabase) {}
@@ -142,6 +196,81 @@ export class RecordingRepository {
       "SELECT COUNT(*) AS count FROM sync_outbox WHERE status = 'pending'"
     );
     return row?.count ?? 0;
+  }
+
+  /** Reads SQLite records through the canonical v1 DTO boundary used by UI. */
+  async getHikeSnapshot(hikeId: string): Promise<LocalHikeSnapshot | null> {
+    const hike = await this.database.getFirstAsync<LocalHikeRow>(
+      `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
+        started_at, finished_at, latest_sequence, created_at, updated_at
+       FROM hikes WHERE client_hike_id = ?`,
+      hikeId
+    );
+    if (!hike) return null;
+
+    const [pointRows, eventRows] = await Promise.all([
+      this.database.getAllAsync<LocalPointRow>(
+        `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
+          observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
+          accepted, rejection_reason, processing_version
+         FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+        hikeId
+      ),
+      this.database.getAllAsync<LocalSegmentEventRow>(
+        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+        hikeId
+      ),
+    ]);
+    const points = pointRows.map(toPointDto);
+    const metrics = calculateCumulativeMetrics(
+      points.map(toMetricPoint),
+      eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at })),
+      hike.finished_at ?? undefined
+    );
+    const lastAcceptedPoint = points.filter((point) => point.accepted).at(-1);
+
+    return {
+      hike: {
+        schema_version: 1,
+        id: hike.server_hike_id,
+        client_hike_id: hike.client_hike_id,
+        owner_id: hike.owner_id ?? "local-device",
+        route_id: hike.route_id,
+        route_version: null,
+        title: hike.title,
+        notes: hike.notes,
+        lifecycle: hike.lifecycle,
+        start_time: hike.started_at,
+        end_time: hike.finished_at,
+        metrics: {
+          schema_version: 1,
+          state: "provisional",
+          distance_m: metrics.distanceM,
+          elapsed_time_s: metrics.elapsedTimeS,
+          moving_time_s: metrics.movingTimeS,
+          paused_time_s: metrics.pausedTimeS,
+          elevation_gain_m: metrics.elevationGainM,
+          elevation_loss_m: metrics.elevationLossM,
+          highest_altitude_m: metrics.highestAltitudeM,
+          lowest_altitude_m: metrics.lowestAltitudeM,
+          point_count: metrics.pointCount,
+          version: {
+            distance_algorithm: DISTANCE_ALGORITHM_VERSION,
+            elevation_algorithm: ELEVATION_ALGORITHM_VERSION,
+            elevation_source: "fused",
+            moving_time_algorithm: MOVING_TIME_ALGORITHM_VERSION,
+            simplification_algorithm: "none-v1",
+            calculated_at: hike.updated_at,
+            point_sequence: lastAcceptedPoint?.sequence ?? null,
+          },
+        },
+        latest_sequence: hike.latest_sequence >= 0 ? hike.latest_sequence : null,
+        terrain_tags: [],
+        created_at: hike.created_at,
+        updated_at: hike.updated_at,
+      },
+      points,
+    };
   }
 
   async activateRecordingSession(session: ActiveRecordingSession, updatedAt: string): Promise<void> {
@@ -320,4 +449,38 @@ export class RecordingRepository {
       return null;
     }
   }
+}
+
+function toPointDto(row: LocalPointRow): PointDTO {
+  return {
+    schema_version: 1,
+    id: String(row.id),
+    hike_id: row.hike_id,
+    device_session_id: row.device_session_id,
+    sequence: row.sequence,
+    segment_id: row.segment_id,
+    lat: row.latitude,
+    lng: row.longitude,
+    altitude: row.altitude_m,
+    observed_at: row.observed_at,
+    received_at: row.received_at,
+    horizontal_accuracy_m: row.horizontal_accuracy_m,
+    vertical_accuracy_m: row.vertical_accuracy_m,
+    speed_m_s: row.speed_m_s,
+    heading_degrees: row.heading_degrees,
+    accepted: row.accepted === null ? null : row.accepted === 1,
+    rejection_reason: row.rejection_reason,
+    processing_version: row.processing_version,
+  };
+}
+
+function toMetricPoint(point: PointDTO): MetricPoint {
+  return {
+    sequence: point.sequence,
+    segmentId: point.segment_id,
+    latitude: point.lat,
+    longitude: point.lng,
+    altitudeM: point.altitude,
+    accepted: point.accepted === true,
+  };
 }

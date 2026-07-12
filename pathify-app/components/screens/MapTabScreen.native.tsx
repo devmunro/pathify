@@ -88,7 +88,20 @@ export default function MapScreen() {
     finishRecording,
     lastUpdateTime,
     updateOperationalState,
+    recordingHike,
+    recordingPoints,
   } = useHikeRecording();
+
+  const canonicalRecordedRoute = useMemo<number[][]>(
+    () => recordingPoints.length > 0
+      ? recordingPoints.filter((point) => point.accepted === true).map((point) => [point.lng, point.lat, point.altitude ?? 0, point.observed_at as any])
+      : recordedRoute,
+    [recordedRoute, recordingPoints]
+  );
+  const boundMetrics = recordingHike?.metrics;
+  const boundDistanceM = boundMetrics?.distance_m ?? currentDistance;
+  const boundElapsedTimeS = boundMetrics?.elapsed_time_s ?? elapsedTime;
+  const boundElevationGainM = boundMetrics?.elevation_gain_m ?? recordingElevationGain;
 
   const {
     isPlanning,
@@ -182,12 +195,12 @@ export default function MapScreen() {
 
   useEffect(() => {
     liveShareSnapshotRef.current = {
-      route: recordedRoute,
+      route: canonicalRecordedRoute,
       plannedRoute: guidedRoute,
-      distanceKm: currentDistance / 1000,
-      elevationGainM: recordingElevationGain,
+      distanceKm: boundDistanceM / 1000,
+      elevationGainM: boundElevationGainM,
     };
-  }, [currentDistance, guidedRoute, recordedRoute, recordingElevationGain]);
+  }, [boundDistanceM, boundElevationGainM, canonicalRecordedRoute, guidedRoute]);
 
   const startGuidedRecording = useCallback(async (mode: "trailhead" | "here") => {
     if (!guidedRoute || guidedRoute.length === 0) return;
@@ -308,11 +321,11 @@ export default function MapScreen() {
   }, [centerOnUser, fitCameraToRoute, handleStartRecording, params.autoStart, params.latitude, params.longitude, params.selectedRoute]);
 
   const guidedRouteProgress = useMemo(() => {
-    if (!guidedRoute || !isRecording || recordedRoute.length === 0) return null;
+    if (!guidedRoute || !isRecording || canonicalRecordedRoute.length === 0) return null;
 
-    const latestPoint = recordedRoute[recordedRoute.length - 1];
+    const latestPoint = canonicalRecordedRoute[canonicalRecordedRoute.length - 1];
     return findNearestRouteProgress(guidedRoute, latestPoint[0], latestPoint[1]);
-  }, [guidedRoute, isRecording, recordedRoute]);
+  }, [canonicalRecordedRoute, guidedRoute, isRecording]);
 
   const { completedRoute: completedGuidedRoute, remainingRoute: remainingGuidedRoute } = useMemo(
     () => splitRouteByProgressPoint(guidedRoute ?? [], guidedRouteProgress),
@@ -320,10 +333,10 @@ export default function MapScreen() {
   );
 
   const guidedDistanceToRoute = useMemo(() => {
-    if (!guidedRoute || !isRecording || recordedRoute.length === 0) return null;
-    const latestPoint = recordedRoute[recordedRoute.length - 1];
+    if (!guidedRoute || !isRecording || canonicalRecordedRoute.length === 0) return null;
+    const latestPoint = canonicalRecordedRoute[canonicalRecordedRoute.length - 1];
     return getNearestRouteDistance(guidedRoute, latestPoint[0], latestPoint[1]);
-  }, [guidedRoute, isRecording, recordedRoute]);
+  }, [canonicalRecordedRoute, guidedRoute, isRecording]);
 
   const guidedRemainingDistanceKm = useMemo(() => {
     if (!remainingGuidedRoute || remainingGuidedRoute.length < 2) return 0;
@@ -461,9 +474,9 @@ export default function MapScreen() {
 
   const startPoint = useMemo(() => {
     if (isPlanning && plannedRoute.length > 0) return plannedRoute[0];
-    if (isRecording && recordedRoute.length > 0) return recordedRoute[0];
+    if (isRecording && canonicalRecordedRoute.length > 0) return canonicalRecordedRoute[0];
     return null;
-  }, [isPlanning, plannedRoute, isRecording, recordedRoute]);
+  }, [canonicalRecordedRoute, isPlanning, plannedRoute, isRecording]);
 
   const onMapPress = (feature: { geometry: { coordinates: number[] } }) => {
     if (isPlanning) {
@@ -549,7 +562,7 @@ export default function MapScreen() {
               completedRoute={isRecording ? completedGuidedRoute : null}
               remainingRoute={isRecording ? remainingGuidedRoute : null}
             />
-            <RecordingLayer isRecording={isRecording} recordedRoute={recordedRoute} startPoint={startPoint} />
+            <RecordingLayer isRecording={isRecording} recordedRoute={canonicalRecordedRoute} startPoint={startPoint} />
             <PlanningLayer isPlanning={isPlanning} plannedRoute={plannedRoute} planningSegments={planningSegments} />
           </>
         )}
@@ -586,8 +599,8 @@ export default function MapScreen() {
         onSaveRoute={() => setShowSaveModal(true)}
         onCancelPlanning={onCancelPlanning}
         planningStats={planningStats}
-        currentDistance={currentDistance}
-        elapsedTime={elapsedTime}
+        currentDistance={boundDistanceM}
+        elapsedTime={boundElapsedTimeS}
         formatTime={formatTime}
         status={status}
         guidedRoute={guidedRoute}
@@ -600,8 +613,8 @@ export default function MapScreen() {
         onToggleLiveShare={handleToggleLiveShare}
         isLiveSharing={isLiveSharing}
         isStalled={isStalled}
-        elevationData={isRecording ? recordedRoute.map((p) => p[2]) : elevationData}
-        totalElevationGain={isRecording ? recordingElevationGain : planningElevationGain}
+        elevationData={isRecording ? canonicalRecordedRoute.map((p) => p[2]) : elevationData}
+        totalElevationGain={isRecording ? boundElevationGainM : planningElevationGain}
         MapboxStyles={Mapbox.StyleURL}
       />
 

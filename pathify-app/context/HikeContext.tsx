@@ -8,6 +8,7 @@ import { logger } from '../utils/logger';
 import { checkBackendReachability } from '../utils/reachability';
 import { initializeLocalDatabase } from '../utils/database';
 import { getRecordingRepository } from '../utils/database/recordingDatabase';
+import type { LocalHikeSnapshot } from '../utils/database/recordingRepository';
 import {
   initialRecordingState,
   transitionRecordingState,
@@ -17,6 +18,7 @@ import {
 } from '../types/recordingState';
 import { backgroundLocation } from '../platform/location/backgroundLocation';
 import type { TrackingCoordinate } from '../platform/location/backgroundLocation';
+import type { HikeDTO, PointDTO } from '../types/contracts/v1';
 
 const ALPHA = 0.8; // Reduced smoothing (higher responsiveness)
 
@@ -40,6 +42,8 @@ interface HikeContextType {
     horizontalAccuracyM: number | null;
     receivedAt: string | null;
   };
+  recordingHike: HikeDTO | null;
+  recordingPoints: PointDTO[];
   updateOperationalState: (update: Partial<RecordingOperationalState>) => void;
 }
 
@@ -66,11 +70,19 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const [gpsTelemetry, setGpsTelemetry] = useState({ horizontalAccuracyM: null as number | null, receivedAt: null as string | null });
+  const [recordingSnapshot, setRecordingSnapshot] = useState<LocalHikeSnapshot | null>(null);
   const activeHikeId = useRef<string | null>(null);
 
   const createLocalId = useCallback((prefix: string) => {
     const random = Math.random().toString(36).slice(2);
     return `${prefix}-${Date.now().toString(36)}-${random}`;
+  }, []);
+
+  const refreshCanonicalSnapshot = useCallback(async (hikeId = activeHikeId.current) => {
+    if (!hikeId) return;
+    const repository = await getRecordingRepository();
+    const snapshot = await repository?.getHikeSnapshot(hikeId);
+    if (snapshot) setRecordingSnapshot(snapshot);
   }, []);
 
   const transitionTo = useCallback((lifecycle: RecordingState['lifecycle']) => {
@@ -190,6 +202,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const handleNewLocation = useCallback((coords: TrackingCoordinate) => {
     setGpsTelemetry({ horizontalAccuracyM: coords.horizontalAccuracyM, receivedAt: coords.receivedAt });
+    void refreshCanonicalSnapshot();
     if (!isRecording || isPaused) return;
 
     const { longitude, latitude, altitude } = coords;
@@ -264,7 +277,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastHapticDistance.current = 0;
       lastHapticElevation.current = 0;
     }
-  }, [currentDistance, isPaused, isRecording, lastUpdateTime, totalElevationGain]);
+  }, [currentDistance, isPaused, isRecording, lastUpdateTime, refreshCanonicalSnapshot, totalElevationGain]);
 
   useEffect(() => {
     const subscription = backgroundLocation.subscribe(handleNewLocation);
@@ -375,6 +388,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           recordedAt: timestamp,
         });
         activeHikeId.current = hikeId;
+        await refreshCanonicalSnapshot(hikeId);
       } catch (error) {
         logger.error("Failed to create durable local hike", error);
         updateOperationalState({ storage: "degraded" });
@@ -424,6 +438,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recordedAt: timestamp,
       });
       if (!recorded) throw new Error("No active durable recording session.");
+      await refreshCanonicalSnapshot();
     } catch (error) {
       logger.error("Failed to persist pause transition", error);
       updateOperationalState({ storage: "degraded" });
@@ -457,6 +472,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nextSegmentId: createLocalId("segment"),
       });
       if (!recorded) throw new Error("No active durable recording session.");
+      await refreshCanonicalSnapshot();
     } catch (error) {
       logger.error("Failed to persist resume transition", error);
       await backgroundLocation.stopBackgroundUpdates();
@@ -488,6 +504,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recordedAt: timestamp,
       });
       if (!recorded) throw new Error("No active durable recording session.");
+      await refreshCanonicalSnapshot();
     } catch (error) {
       logger.error("Failed to persist completion transition", error);
       updateOperationalState({ storage: "degraded" });
@@ -512,7 +529,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <HikeContext.Provider value={{
       isRecording, isPaused, isLocked, setIsLocked, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain,
-      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime, recordingState, gpsTelemetry, updateOperationalState
+      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime, recordingState, gpsTelemetry,
+      recordingHike: recordingSnapshot?.hike ?? null, recordingPoints: recordingSnapshot?.points ?? [], updateOperationalState
     }}>
       {children}
     </HikeContext.Provider>

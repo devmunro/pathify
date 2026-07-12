@@ -12,6 +12,7 @@ import {
 import { THEME } from '@/constants/Theme';
 import { logger } from '@/utils/logger';
 import { toApiRoutePoint, type RecordedRouteTuple } from '@/utils/routePoints';
+import { useHike } from '@/context/HikeContext';
 
 const { width, height } = Dimensions.get("window");
 
@@ -23,14 +24,18 @@ export default function FinishHike() {
   const params = useLocalSearchParams();
   const router = useRouter();
   const { showToast } = useToast();
+  const { recordingHike, recordingPoints } = useHike();
   
   const [title, setTitle] = useState("Afternoon Adventure");
   const [description, setDescription] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
-  const distanceKm = (Number(params.distance) || 0) / 1000;
-  const durationSec = Number(params.duration) || 0;
-  const elevationGain = Number(params.elevation) || 0;
+  const canonicalHike = recordingHike && (!params.hikeId || params.hikeId === recordingHike.client_hike_id)
+    ? recordingHike
+    : null;
+  const distanceKm = canonicalHike ? canonicalHike.metrics.distance_m / 1000 : (Number(params.distance) || 0) / 1000;
+  const durationSec = canonicalHike ? canonicalHike.metrics.elapsed_time_s : Number(params.duration) || 0;
+  const elevationGain = canonicalHike ? canonicalHike.metrics.elevation_gain_m : Number(params.elevation) || 0;
   const parsePath = () => {
     try {
       return JSON.parse((params.path as string) || "[]");
@@ -39,7 +44,11 @@ export default function FinishHike() {
       return [];
     }
   };
-  const path = parsePath();
+  const path = canonicalHike
+    ? recordingPoints
+      .filter((point) => point.accepted === true)
+      .map((point) => [point.lng, point.lat, point.altitude, point.observed_at])
+    : parsePath();
   const parseStartTime = () => {
     const raw = params.startTime;
     if (!raw) {
@@ -54,7 +63,7 @@ export default function FinishHike() {
     const parsed = new Date(String(raw));
     return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   };
-  const hikeStartDate = parseStartTime();
+  const hikeStartDate = canonicalHike ? new Date(canonicalHike.start_time) : parseStartTime();
 
   const feet = metersToFeet(elevationGain);
   

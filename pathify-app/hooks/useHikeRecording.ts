@@ -25,6 +25,8 @@ export function useHikeRecording() {
     finishRecording: contextFinish,
     lastUpdateTime,
     recordingState,
+    recordingHike,
+    recordingPoints,
     updateOperationalState,
   } = useHike();
 
@@ -38,19 +40,15 @@ export function useHikeRecording() {
    * Finalizes the hike and navigates to the summary screen.
    * @param totalElevationGain The calculated total elevation gain for the journey.
    */
-  const handleFinish = (totalElevationGain: number) => {
+  const handleFinish = async (_totalElevationGain: number) => {
     // Context handles stopping location updates
-    contextFinish();
+    await contextFinish();
     
     // Navigate to finish screen with data
     router.push({
       pathname: "/hike/finish",
       params: {
-        path: JSON.stringify(recordedRoute),
-        distance: currentDistance.toString(),
-        duration: elapsedTime.toString(),
-        elevation: totalElevationGain.toString(),
-        startTime: startTime?.toString() || new Date().toISOString()
+        hikeId: recordingHike?.client_hike_id ?? "",
       }
     });
   };
@@ -73,6 +71,8 @@ export function useHikeRecording() {
     finishRecording: handleFinish,
     lastUpdateTime,
     recordingState,
+    recordingHike,
+    recordingPoints,
     updateOperationalState,
   };
 }
