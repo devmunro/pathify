@@ -17,10 +17,17 @@ export const BACKGROUND_LOCATION_TASK = "pathify-background-location-v1";
 const LOCATION_UPDATE_EVENT = "pathify-background-location-update-v1";
 
 function toTrackingCoordinate(location: Location.LocationObject): TrackingCoordinate {
+  const receivedAt = new Date().toISOString();
   return {
     latitude: location.coords.latitude,
     longitude: location.coords.longitude,
     altitude: location.coords.altitude,
+    observedAt: new Date(location.timestamp).toISOString(),
+    receivedAt,
+    horizontalAccuracyM: location.coords.accuracy,
+    verticalAccuracyM: location.coords.altitudeAccuracy,
+    speedMps: location.coords.speed,
+    headingDegrees: location.coords.heading,
   };
 }
 
@@ -31,6 +38,10 @@ function toObservedPoint(location: Location.LocationObject, receivedAt: string):
     altitudeM: location.coords.altitude,
     observedAt: new Date(location.timestamp).toISOString(),
     receivedAt,
+    horizontalAccuracyM: location.coords.accuracy,
+    verticalAccuracyM: location.coords.altitudeAccuracy,
+    speedMps: location.coords.speed,
+    headingDegrees: location.coords.heading,
   };
 }
 

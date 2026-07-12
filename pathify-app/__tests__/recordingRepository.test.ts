@@ -82,13 +82,36 @@ describe("PATH-014 recorder schema", () => {
     );
 
     const saved = await repository.persistActiveLocationBatch([
-      { latitude: 54.1, longitude: -2.1, altitudeM: 120, observedAt: "2026-07-12T09:01:00.000Z", receivedAt: "2026-07-12T09:01:01.000Z" },
-      { latitude: 54.2, longitude: -2.2, altitudeM: null, observedAt: "2026-07-12T09:01:05.000Z", receivedAt: "2026-07-12T09:01:06.000Z" },
+      {
+        latitude: 54.1,
+        longitude: -2.1,
+        altitudeM: 120,
+        observedAt: "2026-07-12T09:01:00.000Z",
+        receivedAt: "2026-07-12T09:01:01.000Z",
+        horizontalAccuracyM: 3.5,
+        verticalAccuracyM: 7,
+        speedMps: 1.2,
+        headingDegrees: 84,
+      },
+      {
+        latitude: 54.2,
+        longitude: -2.2,
+        altitudeM: null,
+        observedAt: "2026-07-12T09:01:05.000Z",
+        receivedAt: "2026-07-12T09:01:06.000Z",
+        horizontalAccuracyM: null,
+        verticalAccuracyM: null,
+        speedMps: null,
+        headingDegrees: null,
+      },
     ]);
 
     expect(saved.map((point) => point.sequence)).toEqual([4, 5]);
     expect(database.transactionCount).toBe(1);
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"))).toHaveLength(2);
+    const firstPointWrite = database.statements.find(({ sql }) => sql.includes("INSERT INTO observed_points"));
+    expect(firstPointWrite?.sql).toContain("horizontal_accuracy_m");
+    expect(firstPointWrite?.params).toEqual(expect.arrayContaining([3.5, 7, 1.2, 84]));
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(2);
     expect(database.statements.at(-1)?.sql).toContain("UPDATE local_database_metadata");
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });

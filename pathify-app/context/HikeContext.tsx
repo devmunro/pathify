@@ -303,12 +303,21 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const timestamp = new Date().toISOString();
       let seedLocation: number[];
+      let seedTelemetry = {
+        observedAt: timestamp,
+        receivedAt: timestamp,
+        horizontalAccuracyM: null as number | null,
+        verticalAccuracyM: null as number | null,
+        speedMps: null as number | null,
+        headingDegrees: null as number | null,
+      };
       if (initialPoint) {
         const [longitude, latitude, altitude] = initialPoint;
         seedLocation = [longitude, latitude, altitude ?? 0];
       } else {
         const coordinate = await backgroundLocation.getCurrentCoordinate();
         seedLocation = [coordinate.longitude, coordinate.latitude, coordinate.altitude ?? 0];
+        seedTelemetry = coordinate;
       }
 
       const [longitude, latitude, altitude] = seedLocation;
@@ -346,8 +355,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             latitude,
             longitude,
             altitudeM: altitude ?? null,
-            observedAt: timestamp,
-            receivedAt: timestamp,
+            ...seedTelemetry,
           },
         ]);
         activeHikeId.current = hikeId;

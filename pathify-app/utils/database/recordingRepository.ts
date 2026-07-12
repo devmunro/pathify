@@ -63,6 +63,10 @@ export type ObservedPointInput = {
   altitudeM: number | null;
   observedAt: string;
   receivedAt: string;
+  horizontalAccuracyM: number | null;
+  verticalAccuracyM: number | null;
+  speedMps: number | null;
+  headingDegrees: number | null;
 };
 
 export type PersistedObservedPoint = ObservedPointInput & {
@@ -157,8 +161,9 @@ export class RecordingRepository {
         };
         await transaction.runAsync(
           `INSERT INTO observed_points (
-            hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
+            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           saved.hikeId,
           saved.deviceSessionId,
           saved.sequence,
@@ -167,7 +172,11 @@ export class RecordingRepository {
           saved.longitude,
           saved.altitudeM,
           saved.observedAt,
-          saved.receivedAt
+          saved.receivedAt,
+          saved.horizontalAccuracyM,
+          saved.verticalAccuracyM,
+          saved.speedMps,
+          saved.headingDegrees
         );
         await transaction.runAsync(
           `INSERT INTO sync_outbox (

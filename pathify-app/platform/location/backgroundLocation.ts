@@ -2,6 +2,12 @@ export type TrackingCoordinate = {
   latitude: number;
   longitude: number;
   altitude: number | null;
+  observedAt: string;
+  receivedAt: string;
+  horizontalAccuracyM: number | null;
+  verticalAccuracyM: number | null;
+  speedMps: number | null;
+  headingDegrees: number | null;
 };
 
 export type TrackingPermission = {
