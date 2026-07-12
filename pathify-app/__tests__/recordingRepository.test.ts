@@ -1,0 +1,69 @@
+import { LOCAL_DATABASE_MIGRATIONS } from "@/utils/database/schema";
+import {
+  RecordingRepository,
+  type RecordingDatabase,
+  type RecordingTransaction,
+  type SqlResult,
+} from "@/utils/database/recordingRepository";
+
+const result: SqlResult = { changes: 1, lastInsertRowId: 1 };
+
+class FakeRecordingDatabase implements RecordingDatabase {
+  public statements: Array<{ sql: string; params: unknown[] }> = [];
+  public outboxCount = 0;
+
+  async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
+    this.statements.push({ sql, params });
+    if (sql.includes("INSERT INTO sync_outbox")) this.outboxCount += 1;
+    return result;
+  }
+
+  async getFirstAsync<T>(): Promise<T | null> {
+    return { count: this.outboxCount } as T;
+  }
+
+  async withExclusiveTransactionAsync(task: (transaction: RecordingTransaction) => Promise<void>): Promise<void> {
+    await task(this);
+  }
+}
+
+describe("PATH-014 recorder schema", () => {
+  it("defines normalized hike, point, event, summary, and outbox tables with query indexes", () => {
+    const sql = LOCAL_DATABASE_MIGRATIONS.find((migration) => migration.version === 2)?.sql ?? "";
+
+    for (const table of ["hikes", "observed_points", "segment_events", "hike_summaries", "sync_outbox"]) {
+      expect(sql).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+    }
+    expect(sql).toContain("UNIQUE (hike_id, device_session_id, sequence)");
+    expect(sql).toContain("CREATE INDEX IF NOT EXISTS observed_points_hike_sequence_idx");
+    expect(sql).toContain("CREATE INDEX IF NOT EXISTS sync_outbox_status_created_at_idx");
+  });
+
+  it("inserts a hike and its provisional summary before adding an outbox record", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+
+    await repository.createHike({
+      clientHikeId: "hike-1",
+      lifecycle: "recording",
+      startedAt: "2026-07-12T09:00:00.000Z",
+      createdAt: "2026-07-12T09:00:00.000Z",
+      metadata: { source: "mobile" },
+    });
+    await repository.enqueue({
+      id: "outbox-1",
+      hikeId: "hike-1",
+      entityType: "hike",
+      entityId: "hike-1",
+      operation: "create",
+      payload: { client_hike_id: "hike-1" },
+      createdAt: "2026-07-12T09:00:00.000Z",
+    });
+
+    expect(database.statements).toHaveLength(3);
+    expect(database.statements[0].sql).toContain("INSERT INTO hikes");
+    expect(database.statements[1].sql).toContain("INSERT INTO hike_summaries");
+    expect(database.statements[2].params).toContain('{"client_hike_id":"hike-1"}');
+    await expect(repository.getPendingOutboxCount()).resolves.toBe(1);
+  });
+});
