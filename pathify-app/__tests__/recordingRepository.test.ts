@@ -11,18 +11,24 @@ const result: SqlResult = { changes: 1, lastInsertRowId: 1 };
 class FakeRecordingDatabase implements RecordingDatabase {
   public statements: Array<{ sql: string; params: unknown[] }> = [];
   public outboxCount = 0;
+  public session: string | null = null;
+  public transactionCount = 0;
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
     if (sql.includes("INSERT INTO sync_outbox")) this.outboxCount += 1;
+    if (sql.includes("local_database_metadata") && sql.includes("INSERT")) this.session = String(params[1]);
+    if (sql.includes("UPDATE local_database_metadata")) this.session = String(params[0]);
     return result;
   }
 
-  async getFirstAsync<T>(): Promise<T | null> {
+  async getFirstAsync<T>(sql: string): Promise<T | null> {
+    if (sql.includes("SELECT value")) return this.session ? ({ value: this.session } as T) : null;
     return { count: this.outboxCount } as T;
   }
 
   async withExclusiveTransactionAsync(task: (transaction: RecordingTransaction) => Promise<void>): Promise<void> {
+    this.transactionCount += 1;
     await task(this);
   }
 }
@@ -65,5 +71,26 @@ describe("PATH-014 recorder schema", () => {
     expect(database.statements[1].sql).toContain("INSERT INTO hike_summaries");
     expect(database.statements[2].params).toContain('{"client_hike_id":"hike-1"}');
     await expect(repository.getPendingOutboxCount()).resolves.toBe(1);
+  });
+
+  it("commits a delivered location batch, its point outbox records, and sequence checkpoint together", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 4 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    const saved = await repository.persistActiveLocationBatch([
+      { latitude: 54.1, longitude: -2.1, altitudeM: 120, observedAt: "2026-07-12T09:01:00.000Z", receivedAt: "2026-07-12T09:01:01.000Z" },
+      { latitude: 54.2, longitude: -2.2, altitudeM: null, observedAt: "2026-07-12T09:01:05.000Z", receivedAt: "2026-07-12T09:01:06.000Z" },
+    ]);
+
+    expect(saved.map((point) => point.sequence)).toEqual([4, 5]);
+    expect(database.transactionCount).toBe(1);
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"))).toHaveLength(2);
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(2);
+    expect(database.statements.at(-1)?.sql).toContain("UPDATE local_database_metadata");
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });
   });
 });

@@ -7,6 +7,7 @@ import { syncManager } from '../utils/syncManager';
 import { logger } from '../utils/logger';
 import { checkBackendReachability } from '../utils/reachability';
 import { initializeLocalDatabase } from '../utils/database';
+import { getRecordingRepository } from '../utils/database/recordingDatabase';
 import {
   initialRecordingState,
   transitionRecordingState,
@@ -59,6 +60,12 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [totalElevationGain, setTotalElevationGain] = useState(0);
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
+  const activeHikeId = useRef<string | null>(null);
+
+  const createLocalId = useCallback((prefix: string) => {
+    const random = Math.random().toString(36).slice(2);
+    return `${prefix}-${Date.now().toString(36)}-${random}`;
+  }, []);
 
   const transitionTo = useCallback((lifecycle: RecordingState['lifecycle']) => {
     setRecordingState((state) => transitionRecordingState(state, lifecycle));
@@ -316,6 +323,40 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       emaLocation.current = seedLocation;
       elevationHistory.current = [altitude];
       setLastUpdateTime(Date.now());
+
+      const hikeId = createLocalId("hike");
+      const deviceSessionId = createLocalId("session");
+      const segmentId = createLocalId("segment");
+      try {
+        const repository = await getRecordingRepository();
+        if (!repository) throw new Error("Durable recording is only available in the native app.");
+        await repository.createHike({
+          clientHikeId: hikeId,
+          lifecycle: "recording",
+          startedAt: timestamp,
+          createdAt: timestamp,
+          metadata: { source: "mobile_recorder" },
+        });
+        await repository.activateRecordingSession(
+          { hikeId, deviceSessionId, segmentId, nextSequence: 0 },
+          timestamp
+        );
+        await repository.persistActiveLocationBatch([
+          {
+            latitude,
+            longitude,
+            altitudeM: altitude ?? null,
+            observedAt: timestamp,
+            receivedAt: timestamp,
+          },
+        ]);
+        activeHikeId.current = hikeId;
+      } catch (error) {
+        logger.error("Failed to create durable local hike", error);
+        updateOperationalState({ storage: "degraded" });
+        transitionTo("start_failed");
+        return;
+      }
     } catch (e) {
       logger.warn("Could not seed initial recording location");
       updateOperationalState({ gps: "unavailable" });
@@ -376,6 +417,14 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await backgroundLocation.stopBackgroundUpdates();
     } catch (e) {
       logger.error("Failed to stop location updates", e);
+    }
+    try {
+      const repository = await getRecordingRepository();
+      await repository?.clearActiveRecordingSession();
+      activeHikeId.current = null;
+    } catch (error) {
+      logger.error("Failed to clear active recording session", error);
+      updateOperationalState({ storage: "degraded" });
     }
     await clearHikeDraft();
     transitionTo("completed_local");

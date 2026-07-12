@@ -3,6 +3,8 @@ import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 
 import { logger } from "@/utils/logger";
+import { initializeLocalDatabase } from "@/utils/database/index.native";
+import { RecordingRepository, type ObservedPointInput } from "@/utils/database/recordingRepository";
 
 import type {
   BackgroundLocationAdapter,
@@ -22,6 +24,16 @@ function toTrackingCoordinate(location: Location.LocationObject): TrackingCoordi
   };
 }
 
+function toObservedPoint(location: Location.LocationObject, receivedAt: string): ObservedPointInput {
+  return {
+    latitude: location.coords.latitude,
+    longitude: location.coords.longitude,
+    altitudeM: location.coords.altitude,
+    observedAt: new Date(location.timestamp).toISOString(),
+    receivedAt,
+  };
+}
+
 // This module is imported by the app root, not by a component lifecycle. Expo
 // may launch the JS bundle solely to execute this task while no view is mounted.
 if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
@@ -32,6 +44,18 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
     }
 
     const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations ?? [];
+    if (locations.length === 0) return;
+
+    try {
+      const database = await initializeLocalDatabase();
+      await new RecordingRepository(database).persistActiveLocationBatch(
+        locations.map((location) => toObservedPoint(location, new Date().toISOString()))
+      );
+    } catch (persistenceError) {
+      logger.error("Unable to persist background location batch", persistenceError);
+      return;
+    }
+
     for (const location of locations) {
       DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, toTrackingCoordinate(location));
     }

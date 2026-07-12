@@ -4,6 +4,7 @@ export type SqlResult = { changes: number; lastInsertRowId: number };
 
 export type RecordingTransaction = {
   runAsync(sql: string, ...params: unknown[]): Promise<SqlResult>;
+  getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null>;
 };
 
 export type RecordingDatabase = RecordingTransaction & {
@@ -45,6 +46,30 @@ export type OutboxQueueRow = {
   next_attempt_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+const ACTIVE_RECORDING_SESSION_KEY = "active_recording_session";
+
+export type ActiveRecordingSession = {
+  hikeId: string;
+  deviceSessionId: string;
+  segmentId: string;
+  nextSequence: number;
+};
+
+export type ObservedPointInput = {
+  latitude: number;
+  longitude: number;
+  altitudeM: number | null;
+  observedAt: string;
+  receivedAt: string;
+};
+
+export type PersistedObservedPoint = ObservedPointInput & {
+  hikeId: string;
+  deviceSessionId: string;
+  segmentId: string;
+  sequence: number;
 };
 
 /** Persistence boundary for the durable local recorder domain. */
@@ -96,5 +121,102 @@ export class RecordingRepository {
       "SELECT COUNT(*) AS count FROM sync_outbox WHERE status = 'pending'"
     );
     return row?.count ?? 0;
+  }
+
+  async activateRecordingSession(session: ActiveRecordingSession, updatedAt: string): Promise<void> {
+    await this.database.runAsync(
+      `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ACTIVE_RECORDING_SESSION_KEY,
+      JSON.stringify(session),
+      updatedAt
+    );
+  }
+
+  async clearActiveRecordingSession(): Promise<void> {
+    await this.database.runAsync("DELETE FROM local_database_metadata WHERE key = ?", ACTIVE_RECORDING_SESSION_KEY);
+  }
+
+  /** Writes a callback batch, its outbox records, and sequence checkpoint atomically. */
+  async persistActiveLocationBatch(points: readonly ObservedPointInput[]): Promise<PersistedObservedPoint[]> {
+    if (points.length === 0) return [];
+
+    const persisted: PersistedObservedPoint[] = [];
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.getActiveSession(transaction);
+      if (!session) return;
+
+      for (const point of points) {
+        const sequence = session.nextSequence++;
+        const saved: PersistedObservedPoint = {
+          ...point,
+          hikeId: session.hikeId,
+          deviceSessionId: session.deviceSessionId,
+          segmentId: session.segmentId,
+          sequence,
+        };
+        await transaction.runAsync(
+          `INSERT INTO observed_points (
+            hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          saved.hikeId,
+          saved.deviceSessionId,
+          saved.sequence,
+          saved.segmentId,
+          saved.latitude,
+          saved.longitude,
+          saved.altitudeM,
+          saved.observedAt,
+          saved.receivedAt
+        );
+        await transaction.runAsync(
+          `INSERT INTO sync_outbox (
+            id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+          ) VALUES (?, ?, 'point', ?, 'create', ?, ?, ?)`,
+          `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
+          saved.hikeId,
+          `${saved.deviceSessionId}:${saved.sequence}`,
+          JSON.stringify(saved),
+          saved.receivedAt,
+          saved.receivedAt
+        );
+        persisted.push(saved);
+      }
+
+      const last = persisted.at(-1);
+      if (!last) return;
+      await transaction.runAsync(
+        "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+        last.sequence,
+        last.receivedAt,
+        last.hikeId
+      );
+      await transaction.runAsync(
+        "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
+        JSON.stringify(session),
+        last.receivedAt,
+        ACTIVE_RECORDING_SESSION_KEY
+      );
+    });
+
+    return persisted;
+  }
+
+  private async getActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession | null> {
+    const row = await transaction.getFirstAsync<{ value: string }>(
+      "SELECT value FROM local_database_metadata WHERE key = ?",
+      ACTIVE_RECORDING_SESSION_KEY
+    );
+    if (!row) return null;
+
+    try {
+      const session = JSON.parse(row.value) as ActiveRecordingSession;
+      if (!session.hikeId || !session.deviceSessionId || !session.segmentId || !Number.isInteger(session.nextSequence)) {
+        return null;
+      }
+      return session;
+    } catch {
+      return null;
+    }
   }
 }
