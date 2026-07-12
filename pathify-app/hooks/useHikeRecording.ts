@@ -1,9 +1,6 @@
 import { useState } from "react";
 import { useHike } from "../context/HikeContext";
 import { useRouter } from "expo-router";
-import * as Location from "expo-location";
-import { Alert } from "react-native";
-import { logger } from "@/utils/logger";
 
 /**
  * Hook for managing the hike recording process.
@@ -26,34 +23,15 @@ export function useHikeRecording() {
     pauseRecording,
     resumeRecording,
     finishRecording: contextFinish,
-    lastUpdateTime
+    lastUpdateTime,
+    recordingState,
+    updateOperationalState,
   } = useHike();
 
-  /**
-   * Starts a new hike recording after verifying location permissions.
-   */
+  /** Starts a recording through the platform adapter owned by HikeContext. */
   const startRecording = async (initialPoint?: number[] | null) => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
-        setError("Location permission denied");
-        Alert.alert("Permission Required", "Pathify needs location access to record your journey.");
-        return;
-      }
-      
-      const enabled = await Location.hasServicesEnabledAsync();
-      if (!enabled) {
-        setError("GPS disabled");
-        Alert.alert("GPS Required", "Please enable GPS/Location services to start recording.");
-        return;
-      }
-
-      setError(null);
-      contextStart(initialPoint);
-    } catch (err) {
-      logger.error("Failed to start recording", err);
-      setError("Failed to initialize GPS");
-    }
+    setError(null);
+    await contextStart(initialPoint);
   };
 
   /**
@@ -93,6 +71,8 @@ export function useHikeRecording() {
     pauseRecording,
     resumeRecording,
     finishRecording: handleFinish,
-    lastUpdateTime
+    lastUpdateTime,
+    recordingState,
+    updateOperationalState,
   };
 }

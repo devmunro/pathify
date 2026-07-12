@@ -87,6 +87,7 @@ export default function MapScreen() {
     startRecording: contextStart,
     finishRecording,
     lastUpdateTime,
+    updateOperationalState,
   } = useHikeRecording();
 
   const {
@@ -378,18 +379,22 @@ export default function MapScreen() {
 
     if (isLiveSharing && liveShareId) {
       try {
+        updateOperationalState({ share: "stopping" });
         await api.hikes.stopLiveShare(liveShareId);
         setIsLiveSharing(false);
         setLiveShareId(null);
+        updateOperationalState({ share: "stopped" });
         showToast("Live sharing stopped.", "info");
       } catch (error) {
         logger.warn("Failed to stop live sharing", error);
+        updateOperationalState({ share: "failed" });
         showToast("Could not stop live sharing right now.", "error");
       }
       return;
     }
 
     try {
+      updateOperationalState({ share: "starting" });
       const payload = await api.hikes.startLiveShare({
         title: typeof params.routeName === "string" ? params.routeName : "Live Hike",
         start_time: new Date().toISOString(),
@@ -398,6 +403,7 @@ export default function MapScreen() {
       });
       setLiveShareId(payload.share_id);
       setIsLiveSharing(true);
+      updateOperationalState({ share: "active" });
       const shareLink = payload.share_url || (PUBLIC_SHARE_BASE_URL
         ? `${PUBLIC_SHARE_BASE_URL}/live/${payload.share_id}`
         : `pathify://live/${payload.share_id}`);
@@ -407,9 +413,10 @@ export default function MapScreen() {
       showToast("Live sharing started.", "success");
     } catch (error) {
       logger.error("Failed to start live sharing", error);
+      updateOperationalState({ share: "failed" });
       showToast("Could not start live sharing.", "error");
     }
-  }, [guidedRoute, isLiveSharing, isRecording, liveShareId, params.routeName, showToast, toRoutePoints]);
+  }, [guidedRoute, isLiveSharing, isRecording, liveShareId, params.routeName, showToast, toRoutePoints, updateOperationalState]);
 
   useEffect(() => {
     if (!isLiveSharing || !liveShareId || !isRecording) return;
@@ -445,10 +452,12 @@ export default function MapScreen() {
 
     void api.hikes.stopLiveShare(liveShareId).catch((error) => {
       logger.warn("Failed to auto-stop live sharing", error);
+      updateOperationalState({ share: "failed" });
     });
     setIsLiveSharing(false);
     setLiveShareId(null);
-  }, [isLiveSharing, isRecording, liveShareId]);
+    updateOperationalState({ share: "stopped" });
+  }, [isLiveSharing, isRecording, liveShareId, updateOperationalState]);
 
   const startPoint = useMemo(() => {
     if (isPlanning && plannedRoute.length > 0) return plannedRoute[0];

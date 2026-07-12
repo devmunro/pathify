@@ -1,31 +1,22 @@
 import React, { createContext, useCallback, useContext, useState, useEffect, useRef } from 'react';
-import { DeviceEventEmitter, Alert } from 'react-native';
-import * as Location from 'expo-location';
-import * as TaskManager from 'expo-task-manager';
+import { Alert, AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { getDistance } from '../utils/geo';
 import { saveHikeDraft, loadHikeDraft, clearHikeDraft, HikeDraft } from '../utils/persistence';
 import { syncManager } from '../utils/syncManager';
 import { logger } from '../utils/logger';
+import { checkBackendReachability } from '../utils/reachability';
+import { initializeLocalDatabase } from '../utils/database';
+import {
+  initialRecordingState,
+  transitionRecordingState,
+  updateOperationalState as updateOperationalRecordingState,
+  type RecordingOperationalState,
+  type RecordingState,
+} from '../types/recordingState';
+import { backgroundLocation } from '../platform/location/backgroundLocation';
 
-const LOCATION_TRACKING_TASK = 'hike-location-tracking';
-const LOCATION_UPDATE_EVENT = 'location-update';
 const ALPHA = 0.8; // Reduced smoothing (higher responsiveness)
-
-// Define the background task outside the component
-TaskManager.defineTask(LOCATION_TRACKING_TASK, async ({ data, error }: any) => {
-  if (error) {
-    logger.error("TaskManager location task error", error);
-    return;
-  }
-  if (data) {
-    const { locations } = data;
-    const loc = locations[0];
-    if (loc) {
-      DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, loc.coords);
-    }
-  }
-});
 
 interface HikeContextType {
   isRecording: boolean;
@@ -38,10 +29,12 @@ interface HikeContextType {
   isLocked: boolean;
   setIsLocked: (locked: boolean) => void;
   startRecording: (initialPoint?: number[] | null) => Promise<void>;
-  pauseRecording: () => void;
-  resumeRecording: () => void;
-  finishRecording: () => void;
+  pauseRecording: () => Promise<void>;
+  resumeRecording: () => Promise<void>;
+  finishRecording: () => Promise<void>;
   lastUpdateTime: number;
+  recordingState: RecordingState;
+  updateOperationalState: (update: Partial<RecordingOperationalState>) => void;
 }
 
 const HikeContext = createContext<HikeContextType | undefined>(undefined);
@@ -49,6 +42,7 @@ const HikeContext = createContext<HikeContextType | undefined>(undefined);
 const ALTITUDE_ALPHA = 0.15; // More aggressive smoothing for altitude (longer memory)
 
 export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [recordingState, setRecordingState] = useState<RecordingState>(initialRecordingState);
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
@@ -66,13 +60,42 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
 
+  const transitionTo = useCallback((lifecycle: RecordingState['lifecycle']) => {
+    setRecordingState((state) => transitionRecordingState(state, lifecycle));
+  }, []);
+
+  const updateOperationalState = useCallback((update: Partial<RecordingOperationalState>) => {
+    setRecordingState((state) => updateOperationalRecordingState(state, update));
+  }, []);
+
+  const refreshConnectivity = useCallback(async () => {
+    const isOnline = await checkBackendReachability();
+    updateOperationalState({ connectivity: isOnline ? "online" : "offline" });
+  }, [updateOperationalState]);
+
   useEffect(() => {
     elapsedTimeRef.current = elapsedTime;
   }, [elapsedTime]);
 
+  useEffect(() => {
+    void refreshConnectivity();
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void refreshConnectivity();
+    });
+    return () => subscription.remove();
+  }, [refreshConnectivity]);
+
   // Load draft on mount
   useEffect(() => {
     const init = async () => {
+      try {
+        await initializeLocalDatabase();
+        updateOperationalState({ storage: "healthy" });
+      } catch (error) {
+        logger.error("Failed to initialize local database", error);
+        updateOperationalState({ storage: "unavailable" });
+      }
+
       // Process any pending offline syncs
       syncManager.processQueue();
       
@@ -85,29 +108,31 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setStartTime(draft.startTime);
         setElapsedTime(draft.elapsedTime);
         setTotalElevationGain(draft.totalElevationGain);
+        setRecordingState((state) => ({
+          lifecycle: draft.isPaused ? "paused" : "recording",
+          operational: {
+            gps: draft.isPaused ? "unknown" : "ready",
+            connectivity: state.operational.connectivity,
+            storage: state.operational.storage,
+            share: "not_shared",
+          },
+        }));
         
         // Resume background task if it was recording
-        if (draft.isRecording) {
+        if (draft.isRecording && !draft.isPaused) {
           try {
-            await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
-              accuracy: Location.Accuracy.BestForNavigation,
-              timeInterval: 5000,
-              distanceInterval: 2,
-              foregroundService: {
-                notificationTitle: "Pathify: Resuming Hike",
-                notificationBody: "Tracking your journey...",
-                notificationColor: "#17340e"
-              }
-            });
+            await backgroundLocation.startBackgroundUpdates();
           } catch (e) {
             logger.error("Failed to resume location updates", e);
+            updateOperationalState({ gps: "unavailable" });
+            transitionTo("interrupted");
           }
         }
       }
       setIsInitializing(false);
     };
-    init();
-  }, []);
+    void init();
+  }, [transitionTo, updateOperationalState]);
 
   // Save draft whenever critical state changes
   useEffect(() => {
@@ -228,22 +253,32 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [currentDistance, isPaused, isRecording, lastUpdateTime, totalElevationGain]);
 
   useEffect(() => {
-    const subscription = DeviceEventEmitter.addListener(LOCATION_UPDATE_EVENT, handleNewLocation);
+    const subscription = backgroundLocation.subscribe(handleNewLocation);
     return () => subscription.remove();
   }, [handleNewLocation]);
 
   const startRecording = async (initialPoint?: number[] | null) => {
-    const { status: foreStatus } = await Location.requestForegroundPermissionsAsync();
-    if (foreStatus !== 'granted') return;
-    
+    if (isRecording) return;
+    transitionTo("preparing");
+    updateOperationalState({ gps: "acquiring" });
+
     try {
-      const isBackgroundAvailable = await Location.isBackgroundLocationAvailableAsync();
-      if (!isBackgroundAvailable) {
-        logger.warn("Background location is not available on this device or emulator");
+      const permissions = await backgroundLocation.requestTrackingPermission();
+      if (!permissions.foregroundGranted) {
+        updateOperationalState({ gps: "permission_denied" });
+        transitionTo("start_failed");
+        Alert.alert("Permission Required", "Pathify needs location access to record your journey.");
+        return;
       }
 
-      const { status: backStatus } = await Location.requestBackgroundPermissionsAsync();
-      if (backStatus !== 'granted') {
+      if (!permissions.servicesEnabled) {
+        updateOperationalState({ gps: "unavailable" });
+        transitionTo("start_failed");
+        Alert.alert("GPS Required", "Please enable GPS/Location services to start recording.");
+        return;
+      }
+
+      if (!permissions.backgroundGranted) {
          Alert.alert(
            "Background Tracking",
            "For the best experience, Pathify needs 'Always' location access to track your hike even when the screen is off or you use other apps. Please enable this in Settings.",
@@ -253,87 +288,104 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (e) {
       logger.warn("Error requesting background permissions", e);
+      updateOperationalState({ gps: "unavailable" });
+      transitionTo("start_failed");
+      return;
     }
-
-    setRecordedRoute([]);
-    setCurrentDistance(0);
-    setTotalElevationGain(0);
-    setStartTime(Date.now());
-    setElapsedTime(0);
-    setIsRecording(true);
-    setIsPaused(false);
-    setIsLocked(false);
-    lastLocation.current = null;
-    emaLocation.current = null;
-    elevationHistory.current = [];
 
     try {
       const timestamp = new Date().toISOString();
+      let seedLocation: number[];
       if (initialPoint) {
         const [longitude, latitude, altitude] = initialPoint;
-        const initialAltitude = altitude || 0;
-        lastLocation.current = [longitude, latitude, initialAltitude];
-        emaLocation.current = [longitude, latitude, initialAltitude];
-        elevationHistory.current = [initialAltitude];
-        setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+        seedLocation = [longitude, latitude, altitude ?? 0];
       } else {
-        const initialLocation = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.BestForNavigation,
-        });
-        const { longitude, latitude, altitude } = initialLocation.coords;
-        const initialAltitude = altitude || 0;
-
-        lastLocation.current = [longitude, latitude, initialAltitude];
-        emaLocation.current = [longitude, latitude, initialAltitude];
-        elevationHistory.current = [initialAltitude];
-        setRecordedRoute([[longitude, latitude, initialAltitude, timestamp as any]]);
+        const coordinate = await backgroundLocation.getCurrentCoordinate();
+        seedLocation = [coordinate.longitude, coordinate.latitude, coordinate.altitude ?? 0];
       }
+
+      const [longitude, latitude, altitude] = seedLocation;
+      setRecordedRoute([[longitude, latitude, altitude, timestamp as any]]);
+      setCurrentDistance(0);
+      setTotalElevationGain(0);
+      setStartTime(Date.now());
+      setElapsedTime(0);
+      setIsPaused(false);
+      setIsLocked(false);
+      lastLocation.current = seedLocation;
+      emaLocation.current = seedLocation;
+      elevationHistory.current = [altitude];
       setLastUpdateTime(Date.now());
     } catch (e) {
-      logger.warn("Could not seed initial recording location", e);
+      logger.warn("Could not seed initial recording location");
+      updateOperationalState({ gps: "unavailable" });
+      transitionTo("start_failed");
+      return;
+    }
+
+    try {
+      await backgroundLocation.startBackgroundUpdates();
+    } catch (error) {
+      logger.error("Failed to start background location updates", error);
+      updateOperationalState({ gps: "unavailable" });
+      transitionTo("start_failed");
+      return;
     }
     
-    await Location.startLocationUpdatesAsync(LOCATION_TRACKING_TASK, {
-      accuracy: Location.Accuracy.BestForNavigation,
-      timeInterval: 5000,
-      distanceInterval: 2,
-      foregroundService: {
-        notificationTitle: "Pathify: Recording Hike",
-        notificationBody: "Tracking your journey...",
-        notificationColor: "#17340e"
-      }
-    });
-    
+    setIsRecording(true);
+    updateOperationalState({ gps: "ready" });
+    transitionTo("recording");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
-  const pauseRecording = () => {
+  const pauseRecording = async () => {
+    if (!isRecording || isPaused) return;
     setIsPaused(true);
+    transitionTo("paused");
+    try {
+      await backgroundLocation.stopBackgroundUpdates();
+    } catch (error) {
+      logger.error("Failed to pause background location updates", error);
+      updateOperationalState({ gps: "unavailable" });
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
-  const resumeRecording = () => {
+  const resumeRecording = async () => {
+    if (!isRecording || !isPaused) return;
+    try {
+      await backgroundLocation.startBackgroundUpdates();
+    } catch (error) {
+      logger.error("Failed to resume background location updates", error);
+      updateOperationalState({ gps: "unavailable" });
+      transitionTo("interrupted");
+      return;
+    }
     setIsPaused(false);
+    updateOperationalState({ gps: "ready" });
+    transitionTo("recording");
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
   const finishRecording = async () => {
+    if (!isRecording) return;
     setIsRecording(false);
     setIsPaused(false);
     setIsLocked(false);
     try {
-      await Location.stopLocationUpdatesAsync(LOCATION_TRACKING_TASK);
+      await backgroundLocation.stopBackgroundUpdates();
     } catch (e) {
       logger.error("Failed to stop location updates", e);
     }
     await clearHikeDraft();
+    transitionTo("completed_local");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
   return (
     <HikeContext.Provider value={{
       isRecording, isPaused, isLocked, setIsLocked, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain,
-      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime
+      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime, recordingState, updateOperationalState
     }}>
       {children}
     </HikeContext.Provider>
