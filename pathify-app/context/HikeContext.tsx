@@ -16,6 +16,7 @@ import {
   type RecordingState,
 } from '../types/recordingState';
 import { backgroundLocation } from '../platform/location/backgroundLocation';
+import type { TrackingCoordinate } from '../platform/location/backgroundLocation';
 
 const ALPHA = 0.8; // Reduced smoothing (higher responsiveness)
 
@@ -35,6 +36,10 @@ interface HikeContextType {
   finishRecording: () => Promise<void>;
   lastUpdateTime: number;
   recordingState: RecordingState;
+  gpsTelemetry: {
+    horizontalAccuracyM: number | null;
+    receivedAt: string | null;
+  };
   updateOperationalState: (update: Partial<RecordingOperationalState>) => void;
 }
 
@@ -60,6 +65,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [totalElevationGain, setTotalElevationGain] = useState(0);
   const timerRef = useRef<any>(null);
   const [isInitializing, setIsInitializing] = useState(true);
+  const [gpsTelemetry, setGpsTelemetry] = useState({ horizontalAccuracyM: null as number | null, receivedAt: null as string | null });
   const activeHikeId = useRef<string | null>(null);
 
   const createLocalId = useCallback((prefix: string) => {
@@ -182,7 +188,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastHapticDistance = useRef(0);
   const lastHapticElevation = useRef(0);
 
-  const handleNewLocation = useCallback((coords: any) => {
+  const handleNewLocation = useCallback((coords: TrackingCoordinate) => {
+    setGpsTelemetry({ horizontalAccuracyM: coords.horizontalAccuracyM, receivedAt: coords.receivedAt });
     if (!isRecording || isPaused) return;
 
     const { longitude, latitude, altitude } = coords;
@@ -318,6 +325,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const coordinate = await backgroundLocation.getCurrentCoordinate();
         seedLocation = [coordinate.longitude, coordinate.latitude, coordinate.altitude ?? 0];
         seedTelemetry = coordinate;
+        setGpsTelemetry({ horizontalAccuracyM: coordinate.horizontalAccuracyM, receivedAt: coordinate.receivedAt });
       }
 
       const [longitude, latitude, altitude] = seedLocation;
@@ -504,7 +512,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <HikeContext.Provider value={{
       isRecording, isPaused, isLocked, setIsLocked, recordedRoute, currentDistance, startTime, elapsedTime, totalElevationGain,
-      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime, recordingState, updateOperationalState
+      startRecording, pauseRecording, resumeRecording, finishRecording, lastUpdateTime, recordingState, gpsTelemetry, updateOperationalState
     }}>
       {children}
     </HikeContext.Provider>

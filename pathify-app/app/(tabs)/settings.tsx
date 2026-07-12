@@ -215,6 +215,15 @@ export default function SettingsScreen() {
       </View>
 
       <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Developer</Text>
+        <TouchableOpacity style={styles.menuItem} onPress={() => router.push("/debug/recorder-telemetry" as never)}>
+          <Ionicons name="pulse-outline" size={24} color={THEME.on_surface} />
+          <Text style={styles.menuText}>Recorder Telemetry</Text>
+          <Ionicons name="chevron-forward" size={20} color={THEME.text_dim} />
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.section}>
         <Text style={styles.sectionTitle}>Privacy & Permissions</Text>
 
         <View style={styles.infoCard}>
