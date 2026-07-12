@@ -1,4 +1,5 @@
 import type { HikeLifecycle } from "@/types/contracts/v1";
+import { validateObservedPoint } from "@/utils/recording/pointValidation";
 
 export type SqlResult = { changes: number; lastInsertRowId: number };
 
@@ -55,6 +56,8 @@ export type ActiveRecordingSession = {
   deviceSessionId: string;
   segmentId: string;
   nextSequence: number;
+  lastObservedAt?: string;
+  lastAcceptedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">;
 };
 
 export type ObservedPointInput = {
@@ -74,6 +77,9 @@ export type PersistedObservedPoint = ObservedPointInput & {
   deviceSessionId: string;
   segmentId: string;
   sequence: number;
+  accepted: boolean;
+  rejectionReason: string | null;
+  processingVersion: string;
 };
 
 export type SegmentTransitionInput = {
@@ -163,18 +169,22 @@ export class RecordingRepository {
 
       for (const point of points) {
         const sequence = session.nextSequence++;
+        const validation = validateObservedPoint(point, session);
         const saved: PersistedObservedPoint = {
           ...point,
           hikeId: session.hikeId,
           deviceSessionId: session.deviceSessionId,
           segmentId: session.segmentId,
           sequence,
+          accepted: validation.accepted,
+          rejectionReason: validation.rejectionReason,
+          processingVersion: validation.processingVersion,
         };
         await transaction.runAsync(
           `INSERT INTO observed_points (
             hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
-            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason, processing_version
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           saved.hikeId,
           saved.deviceSessionId,
           saved.sequence,
@@ -187,7 +197,10 @@ export class RecordingRepository {
           saved.horizontalAccuracyM,
           saved.verticalAccuracyM,
           saved.speedMps,
-          saved.headingDegrees
+          saved.headingDegrees,
+          saved.accepted ? 1 : 0,
+          saved.rejectionReason,
+          saved.processingVersion
         );
         await transaction.runAsync(
           `INSERT INTO sync_outbox (
@@ -201,6 +214,16 @@ export class RecordingRepository {
           saved.receivedAt
         );
         persisted.push(saved);
+        if (!session.lastObservedAt || Date.parse(point.observedAt) > Date.parse(session.lastObservedAt)) {
+          session.lastObservedAt = point.observedAt;
+        }
+        if (saved.accepted) {
+          session.lastAcceptedPoint = {
+            latitude: point.latitude,
+            longitude: point.longitude,
+            observedAt: point.observedAt,
+          };
+        }
       }
 
       const last = persisted.at(-1);

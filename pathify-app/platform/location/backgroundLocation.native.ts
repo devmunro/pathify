@@ -59,17 +59,19 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
 
     try {
       const database = await initializeLocalDatabase();
-      await new RecordingRepository(database).persistActiveLocationBatch(
+      const persisted = await new RecordingRepository(database).persistActiveLocationBatch(
         locations.map((location) => toObservedPoint(location, new Date().toISOString()))
       );
+      for (const [index, location] of locations.entries()) {
+        if (persisted[index]?.accepted) {
+          DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, toTrackingCoordinate(location));
+        }
+      }
     } catch (persistenceError) {
       logger.error("Unable to persist background location batch", persistenceError);
       return;
     }
 
-    for (const location of locations) {
-      DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, toTrackingCoordinate(location));
-    }
   });
 }
 

@@ -117,6 +117,29 @@ describe("PATH-014 recorder schema", () => {
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });
   });
 
+  it("retains rejected duplicate and speed-spike observations with their validation outcome", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+    const saved = await repository.persistActiveLocationBatch([
+      { latitude: 54, longitude: -2, altitudeM: null, observedAt: "2026-07-12T09:00:00.000Z", receivedAt: "2026-07-12T09:00:01.000Z", horizontalAccuracyM: null, verticalAccuracyM: null, speedMps: null, headingDegrees: null },
+      { latitude: 54, longitude: -2, altitudeM: null, observedAt: "2026-07-12T09:00:00.000Z", receivedAt: "2026-07-12T09:00:02.000Z", horizontalAccuracyM: null, verticalAccuracyM: null, speedMps: null, headingDegrees: null },
+      { latitude: 54.0001, longitude: -2, altitudeM: null, observedAt: "2026-07-12T09:00:05.000Z", receivedAt: "2026-07-12T09:00:06.000Z", horizontalAccuracyM: null, verticalAccuracyM: null, speedMps: 9, headingDegrees: null },
+    ]);
+
+    expect(saved.map(({ accepted, rejectionReason }) => [accepted, rejectionReason])).toEqual([
+      [true, null],
+      [false, "duplicate_timestamp"],
+      [false, "speed_spike"],
+    ]);
+    const pointWrites = database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"));
+    expect(pointWrites).toHaveLength(3);
+    expect(pointWrites[1].params).toEqual(expect.arrayContaining([0, "duplicate_timestamp", "gps-filter-v1"]));
+  });
+
   it("persists a pause/resume timing boundary and assigns the resumed segment atomically", async () => {
     const database = new FakeRecordingDatabase();
     const repository = new RecordingRepository(database);
