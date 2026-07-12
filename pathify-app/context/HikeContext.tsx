@@ -110,7 +110,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.remove();
   }, [refreshConnectivity]);
 
-  // Load draft on mount
+  // SQLite is authoritative after a process interruption; AsyncStorage is a
+  // compatibility fallback for pre-durable drafts only.
   useEffect(() => {
     const init = async () => {
       try {
@@ -123,35 +124,73 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Process any pending offline syncs
       syncManager.processQueue();
-      
-      const draft = await loadHikeDraft();
-      if (draft) {
-        setIsRecording(draft.isRecording);
-        setIsPaused(draft.isPaused);
-        setRecordedRoute(draft.recordedRoute);
-        setCurrentDistance(draft.currentDistance);
-        setStartTime(draft.startTime);
-        setElapsedTime(draft.elapsedTime);
-        setTotalElevationGain(draft.totalElevationGain);
-        setRecordingState((state) => ({
-          lifecycle: draft.isPaused ? "paused" : "recording",
-          operational: {
-            gps: draft.isPaused ? "unknown" : "ready",
-            connectivity: state.operational.connectivity,
-            storage: state.operational.storage,
-            share: "not_shared",
-          },
-        }));
-        
-        // Resume background task if it was recording
-        if (draft.isRecording && !draft.isPaused) {
-          try {
-            await backgroundLocation.startBackgroundUpdates();
-          } catch (e) {
-            logger.error("Failed to resume location updates", e);
-            updateOperationalState({ gps: "unavailable" });
-            transitionTo("interrupted");
+
+      let recovered = false;
+      try {
+        const repository = await getRecordingRepository();
+        const recovery = await repository?.recoverActiveRecording();
+        if (recovery) {
+          recovered = true;
+          activeHikeId.current = recovery.hike.client_hike_id;
+          setRecordingSnapshot({ hike: recovery.hike, points: recovery.points });
+          const acceptedPoints = recovery.points.filter((point) => point.accepted === true);
+          const route: number[][] = acceptedPoints.map((point) => [point.lng, point.lat, point.altitude ?? 0, point.observed_at as any]);
+          const latestPoint = route.at(-1) ?? null;
+          setRecordedRoute(route);
+          setCurrentDistance(recovery.hike.metrics.distance_m);
+          setStartTime(Date.parse(recovery.hike.start_time));
+          setElapsedTime(recovery.hike.metrics.elapsed_time_s);
+          setTotalElevationGain(recovery.hike.metrics.elevation_gain_m);
+          setIsRecording(true);
+          setIsPaused(recovery.hike.lifecycle === "paused");
+          lastLocation.current = latestPoint;
+          emaLocation.current = latestPoint;
+          elevationHistory.current = latestPoint ? [latestPoint[2]] : [];
+          setLastUpdateTime(Date.now());
+          setRecordingState((state) => ({
+            lifecycle: recovery.hike.lifecycle,
+            operational: {
+              gps: recovery.hike.lifecycle === "paused" ? "unknown" : "ready",
+              connectivity: state.operational.connectivity,
+              storage: state.operational.storage,
+              share: "not_shared",
+            },
+          }));
+
+          if (recovery.hike.lifecycle === "recording") {
+            try {
+              await backgroundLocation.startBackgroundUpdates();
+            } catch (error) {
+              logger.error("Failed to resume recovered location updates", error);
+              updateOperationalState({ gps: "unavailable" });
+              transitionTo("interrupted");
+            }
           }
+        }
+      } catch (error) {
+        logger.error("Failed to recover durable local hike", error);
+        updateOperationalState({ storage: "degraded" });
+      }
+
+      if (!recovered) {
+        const draft = await loadHikeDraft();
+        if (draft) {
+          setIsRecording(draft.isRecording);
+          setIsPaused(draft.isPaused);
+          setRecordedRoute(draft.recordedRoute);
+          setCurrentDistance(draft.currentDistance);
+          setStartTime(draft.startTime);
+          setElapsedTime(draft.elapsedTime);
+          setTotalElevationGain(draft.totalElevationGain);
+          setRecordingState((state) => ({
+            lifecycle: draft.isPaused ? "paused" : "recording",
+            operational: {
+              gps: draft.isPaused ? "unknown" : "ready",
+              connectivity: state.operational.connectivity,
+              storage: state.operational.storage,
+              share: "not_shared",
+            },
+          }));
         }
       }
       setIsInitializing(false);

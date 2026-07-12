@@ -198,4 +198,22 @@ describe("PATH-014 recorder schema", () => {
     expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(111.195, 2);
     expect(snapshot?.points[0]).toMatchObject({ schema_version: 1, lat: 0, lng: 0, accepted: true });
   });
+
+  it("rehydrates the most recent active hike and recreates a missing background session checkpoint", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-recover", server_hike_id: null, owner_id: null, route_id: null, lifecycle: "recording",
+      title: "Recovered hike", notes: null, started_at: "2026-07-12T09:00:00.000Z", finished_at: null,
+      latest_sequence: 7, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:10:00.000Z",
+    };
+    database.pointRows = [
+      { id: 8, hike_id: "hike-recover", device_session_id: "session-recovered", sequence: 7, segment_id: "segment-recovered", latitude: 54, longitude: -2, altitude_m: 110, observed_at: "2026-07-12T09:10:00.000Z", received_at: "2026-07-12T09:10:01.000Z", horizontal_accuracy_m: null, vertical_accuracy_m: null, speed_m_s: null, heading_degrees: null, accepted: 1, rejection_reason: null, processing_version: "gps-filter-v1" },
+    ];
+    database.eventRows = [{ event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" }];
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording();
+    expect(recovery?.hike.client_hike_id).toBe("hike-recover");
+    expect(recovery?.session).toMatchObject({ deviceSessionId: "session-recovered", segmentId: "segment-recovered", nextSequence: 8 });
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ hikeId: "hike-recover", nextSequence: 8 });
+  });
 });

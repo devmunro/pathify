@@ -147,6 +147,10 @@ export type LocalHikeSnapshot = {
   points: PointDTO[];
 };
 
+export type RecoveredRecording = LocalHikeSnapshot & {
+  session: ActiveRecordingSession;
+};
+
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
   constructor(private readonly database: RecordingDatabase) {}
@@ -271,6 +275,39 @@ export class RecordingRepository {
       },
       points,
     };
+  }
+
+  /** Rebuilds a native recording checkpoint after an app process interruption. */
+  async recoverActiveRecording(): Promise<RecoveredRecording | null> {
+    const active = await this.database.getFirstAsync<Pick<LocalHikeRow, "client_hike_id">>(
+      `SELECT client_hike_id FROM hikes
+       WHERE lifecycle IN ('recording', 'paused')
+       ORDER BY started_at DESC LIMIT 1`
+    );
+    if (!active) return null;
+
+    const snapshot = await this.getHikeSnapshot(active.client_hike_id);
+    if (!snapshot) return null;
+
+    const currentSession = await this.getActiveSession(this.database);
+    if (currentSession?.hikeId === active.client_hike_id) {
+      return { ...snapshot, session: currentSession };
+    }
+
+    const lastPoint = snapshot.points.at(-1);
+    const lastAcceptedPoint = snapshot.points.filter((point) => point.accepted === true).at(-1);
+    const session: ActiveRecordingSession = {
+      hikeId: active.client_hike_id,
+      deviceSessionId: lastPoint?.device_session_id ?? `recovered-${active.client_hike_id}`,
+      segmentId: lastPoint?.segment_id ?? `recovered-${active.client_hike_id}`,
+      nextSequence: (lastPoint?.sequence ?? -1) + 1,
+      lastObservedAt: lastPoint?.observed_at,
+      lastAcceptedPoint: lastAcceptedPoint
+        ? { latitude: lastAcceptedPoint.lat, longitude: lastAcceptedPoint.lng, observedAt: lastAcceptedPoint.observed_at }
+        : undefined,
+    };
+    await this.activateRecordingSession(session, snapshot.hike.updated_at);
+    return { ...snapshot, session };
   }
 
   async activateRecordingSession(session: ActiveRecordingSession, updatedAt: string): Promise<void> {
