@@ -116,4 +116,30 @@ describe("PATH-014 recorder schema", () => {
     expect(database.statements.at(-1)?.sql).toContain("UPDATE local_database_metadata");
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });
   });
+
+  it("persists a pause/resume timing boundary and assigns the resumed segment atomically", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    await expect(
+      repository.recordActiveSegmentTransition({
+        id: "event-resume-1",
+        eventType: "resumed",
+        lifecycleFrom: "paused",
+        lifecycleTo: "recording",
+        occurredAt: "2026-07-12T09:10:00.000Z",
+        recordedAt: "2026-07-12T09:10:01.000Z",
+        nextSegmentId: "segment-2",
+      })
+    ).resolves.toBe(true);
+
+    expect(database.statements.some(({ sql }) => sql.includes("INSERT INTO segment_events"))).toBe(true);
+    expect(database.statements.some(({ sql }) => sql.includes("SET lifecycle"))).toBe(true);
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(1);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ segmentId: "segment-2" });
+  });
 });

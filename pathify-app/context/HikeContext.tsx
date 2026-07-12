@@ -358,6 +358,14 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...seedTelemetry,
           },
         ]);
+        await repository.recordActiveSegmentTransition({
+          id: createLocalId("event"),
+          eventType: "recording_started",
+          lifecycleFrom: "preparing",
+          lifecycleTo: "recording",
+          occurredAt: timestamp,
+          recordedAt: timestamp,
+        });
         activeHikeId.current = hikeId;
       } catch (error) {
         logger.error("Failed to create durable local hike", error);
@@ -389,14 +397,32 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const pauseRecording = async () => {
     if (!isRecording || isPaused) return;
-    setIsPaused(true);
-    transitionTo("paused");
     try {
       await backgroundLocation.stopBackgroundUpdates();
     } catch (error) {
       logger.error("Failed to pause background location updates", error);
       updateOperationalState({ gps: "unavailable" });
+      return;
     }
+    const timestamp = new Date().toISOString();
+    try {
+      const repository = await getRecordingRepository();
+      const recorded = await repository?.recordActiveSegmentTransition({
+        id: createLocalId("event"),
+        eventType: "paused",
+        lifecycleFrom: "recording",
+        lifecycleTo: "paused",
+        occurredAt: timestamp,
+        recordedAt: timestamp,
+      });
+      if (!recorded) throw new Error("No active durable recording session.");
+    } catch (error) {
+      logger.error("Failed to persist pause transition", error);
+      updateOperationalState({ storage: "degraded" });
+      return;
+    }
+    setIsPaused(true);
+    transitionTo("paused");
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
@@ -410,6 +436,25 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       transitionTo("interrupted");
       return;
     }
+    const timestamp = new Date().toISOString();
+    try {
+      const repository = await getRecordingRepository();
+      const recorded = await repository?.recordActiveSegmentTransition({
+        id: createLocalId("event"),
+        eventType: "resumed",
+        lifecycleFrom: "paused",
+        lifecycleTo: "recording",
+        occurredAt: timestamp,
+        recordedAt: timestamp,
+        nextSegmentId: createLocalId("segment"),
+      });
+      if (!recorded) throw new Error("No active durable recording session.");
+    } catch (error) {
+      logger.error("Failed to persist resume transition", error);
+      await backgroundLocation.stopBackgroundUpdates();
+      updateOperationalState({ storage: "degraded" });
+      return;
+    }
     setIsPaused(false);
     updateOperationalState({ gps: "ready" });
     transitionTo("recording");
@@ -418,13 +463,27 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const finishRecording = async () => {
     if (!isRecording) return;
-    setIsRecording(false);
-    setIsPaused(false);
-    setIsLocked(false);
     try {
       await backgroundLocation.stopBackgroundUpdates();
     } catch (e) {
       logger.error("Failed to stop location updates", e);
+    }
+    const timestamp = new Date().toISOString();
+    try {
+      const repository = await getRecordingRepository();
+      const recorded = await repository?.recordActiveSegmentTransition({
+        id: createLocalId("event"),
+        eventType: "completed",
+        lifecycleFrom: isPaused ? "paused" : "recording",
+        lifecycleTo: "completed_local",
+        occurredAt: timestamp,
+        recordedAt: timestamp,
+      });
+      if (!recorded) throw new Error("No active durable recording session.");
+    } catch (error) {
+      logger.error("Failed to persist completion transition", error);
+      updateOperationalState({ storage: "degraded" });
+      return;
     }
     try {
       const repository = await getRecordingRepository();
@@ -434,6 +493,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       logger.error("Failed to clear active recording session", error);
       updateOperationalState({ storage: "degraded" });
     }
+    setIsRecording(false);
+    setIsPaused(false);
+    setIsLocked(false);
     await clearHikeDraft();
     transitionTo("completed_local");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

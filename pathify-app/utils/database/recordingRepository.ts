@@ -76,6 +76,17 @@ export type PersistedObservedPoint = ObservedPointInput & {
   sequence: number;
 };
 
+export type SegmentTransitionInput = {
+  id: string;
+  eventType: "recording_started" | "paused" | "resumed" | "completed" | "interrupted";
+  lifecycleFrom: HikeLifecycle | null;
+  lifecycleTo: HikeLifecycle;
+  occurredAt: string;
+  recordedAt: string;
+  nextSegmentId?: string;
+  metadata?: Record<string, unknown>;
+};
+
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
   constructor(private readonly database: RecordingDatabase) {}
@@ -209,6 +220,64 @@ export class RecordingRepository {
     });
 
     return persisted;
+  }
+
+  /** Records a timing boundary and lifecycle update in the same durable write. */
+  async recordActiveSegmentTransition(event: SegmentTransitionInput): Promise<boolean> {
+    let recorded = false;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.getActiveSession(transaction);
+      if (!session) return;
+
+      const segmentId = event.nextSegmentId ?? session.segmentId;
+      await transaction.runAsync(
+        `INSERT INTO segment_events (
+          id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        event.id,
+        session.hikeId,
+        segmentId,
+        event.eventType,
+        event.lifecycleFrom,
+        event.lifecycleTo,
+        event.occurredAt,
+        event.recordedAt,
+        JSON.stringify(event.metadata ?? {})
+      );
+      await transaction.runAsync(
+        `UPDATE hikes
+         SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
+         WHERE client_hike_id = ?`,
+        event.lifecycleTo,
+        event.lifecycleTo,
+        event.occurredAt,
+        event.recordedAt,
+        session.hikeId
+      );
+      await transaction.runAsync(
+        `INSERT INTO sync_outbox (
+          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+        ) VALUES (?, ?, 'segment_event', ?, 'create', ?, ?, ?)`,
+        `${session.hikeId}:segment-event:${event.id}`,
+        session.hikeId,
+        event.id,
+        JSON.stringify({ ...event, hikeId: session.hikeId, segmentId }),
+        event.recordedAt,
+        event.recordedAt
+      );
+
+      if (event.nextSegmentId) {
+        session.segmentId = event.nextSegmentId;
+        await transaction.runAsync(
+          "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
+          JSON.stringify(session),
+          event.recordedAt,
+          ACTIVE_RECORDING_SESSION_KEY
+        );
+      }
+      recorded = true;
+    });
+    return recorded;
   }
 
   private async getActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession | null> {
