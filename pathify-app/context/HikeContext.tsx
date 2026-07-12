@@ -8,7 +8,7 @@ import { logger } from '../utils/logger';
 import { checkBackendReachability } from '../utils/reachability';
 import { initializeLocalDatabase } from '../utils/database';
 import { getRecordingRepository } from '../utils/database/recordingDatabase';
-import type { LocalHikeSnapshot } from '../utils/database/recordingRepository';
+import { LOCAL_DRAFT_RETENTION_DAYS, type LocalHikeSnapshot } from '../utils/database/recordingRepository';
 import {
   initialRecordingState,
   transitionRecordingState,
@@ -128,6 +128,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let recovered = false;
       try {
         const repository = await getRecordingRepository();
+        await repository?.pruneAbandonedDrafts(
+          new Date(Date.now() - LOCAL_DRAFT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
+        );
         const recovery = await repository?.recoverActiveRecording();
         if (recovery) {
           recovered = true;

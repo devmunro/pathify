@@ -14,6 +14,7 @@ export type SqlResult = { changes: number; lastInsertRowId: number };
 export type RecordingTransaction = {
   runAsync(sql: string, ...params: unknown[]): Promise<SqlResult>;
   getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null>;
+  getAllAsync<T>(sql: string, ...params: unknown[]): Promise<T[]>;
 };
 
 export type RecordingDatabase = RecordingTransaction & {
@@ -59,6 +60,8 @@ export type OutboxQueueRow = {
 };
 
 const ACTIVE_RECORDING_SESSION_KEY = "active_recording_session";
+export const LOCAL_DRAFT_RETENTION_DAYS = 7;
+const PRUNABLE_LIFECYCLES: readonly HikeLifecycle[] = ["draft", "preparing", "start_failed", "discarded", "deleted"];
 
 export type ActiveRecordingSession = {
   hikeId: string;
@@ -310,6 +313,32 @@ export class RecordingRepository {
     return { ...snapshot, session };
   }
 
+  /** Permanently removes a non-active local draft and all its bounded children. */
+  async deleteLocalDraft(hikeId: string): Promise<boolean> {
+    let deleted = false;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      deleted = await this.deletePrunableHike(transaction, hikeId);
+    });
+    return deleted;
+  }
+
+  /** Removes stale local drafts and terminal placeholders after the retention window. */
+  async pruneAbandonedDrafts(cutoffAt: string): Promise<number> {
+    let deleted = 0;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const rows = await transaction.getAllAsync<{ client_hike_id: string }>(
+        `SELECT client_hike_id FROM hikes
+         WHERE lifecycle IN ('draft', 'preparing', 'start_failed', 'discarded', 'deleted')
+           AND updated_at < ?`,
+        cutoffAt
+      );
+      for (const row of rows) {
+        if (await this.deletePrunableHike(transaction, row.client_hike_id)) deleted += 1;
+      }
+    });
+    return deleted;
+  }
+
   async activateRecordingSession(session: ActiveRecordingSession, updatedAt: string): Promise<void> {
     await this.database.runAsync(
       `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
@@ -485,6 +514,24 @@ export class RecordingRepository {
     } catch {
       return null;
     }
+  }
+
+  private async deletePrunableHike(transaction: RecordingTransaction, hikeId: string): Promise<boolean> {
+    const hike = await transaction.getFirstAsync<{ lifecycle: HikeLifecycle }>(
+      "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+      hikeId
+    );
+    if (!hike || !PRUNABLE_LIFECYCLES.includes(hike.lifecycle)) return false;
+
+    const activeSession = await this.getActiveSession(transaction);
+    if (activeSession?.hikeId === hikeId) return false;
+
+    await transaction.runAsync("DELETE FROM sync_outbox WHERE hike_id = ?", hikeId);
+    await transaction.runAsync("DELETE FROM observed_points WHERE hike_id = ?", hikeId);
+    await transaction.runAsync("DELETE FROM segment_events WHERE hike_id = ?", hikeId);
+    await transaction.runAsync("DELETE FROM hike_summaries WHERE hike_id = ?", hikeId);
+    await transaction.runAsync("DELETE FROM hikes WHERE client_hike_id = ?", hikeId);
+    return true;
   }
 }
 

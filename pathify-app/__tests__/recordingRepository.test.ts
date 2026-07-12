@@ -16,6 +16,8 @@ class FakeRecordingDatabase implements RecordingDatabase {
   public hikeRow: Record<string, unknown> | null = null;
   public pointRows: Record<string, unknown>[] = [];
   public eventRows: Record<string, unknown>[] = [];
+  public draftRows: Record<string, unknown>[] = [];
+  public lifecycleRow: Record<string, unknown> | null = null;
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
@@ -27,6 +29,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
 
   async getFirstAsync<T>(sql: string): Promise<T | null> {
     if (sql.includes("SELECT value")) return this.session ? ({ value: this.session } as T) : null;
+    if (sql.includes("SELECT lifecycle")) return this.lifecycleRow as T | null;
     if (sql.includes("FROM hikes")) return this.hikeRow as T | null;
     return { count: this.outboxCount } as T;
   }
@@ -34,6 +37,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
   async getAllAsync<T>(sql: string): Promise<T[]> {
     if (sql.includes("FROM observed_points")) return this.pointRows as T[];
     if (sql.includes("FROM segment_events")) return this.eventRows as T[];
+    if (sql.includes("SELECT client_hike_id FROM hikes")) return this.draftRows as T[];
     return [];
   }
 
@@ -215,5 +219,16 @@ describe("PATH-014 recorder schema", () => {
     expect(recovery?.hike.client_hike_id).toBe("hike-recover");
     expect(recovery?.session).toMatchObject({ deviceSessionId: "session-recovered", segmentId: "segment-recovered", nextSequence: 8 });
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ hikeId: "hike-recover", nextSequence: 8 });
+  });
+
+  it("prunes stale draft children transactionally while preserving any active session", async () => {
+    const database = new FakeRecordingDatabase();
+    database.draftRows = [{ client_hike_id: "draft-old" }, { client_hike_id: "draft-active" }];
+    database.lifecycleRow = { lifecycle: "discarded" };
+    database.session = JSON.stringify({ hikeId: "draft-active", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 });
+
+    await expect(new RecordingRepository(database).pruneAbandonedDrafts("2026-07-05T00:00:00.000Z")).resolves.toBe(1);
+    const deletedTables = database.statements.filter(({ sql }) => sql.startsWith("DELETE FROM")).map(({ sql }) => sql.match(/DELETE FROM (\w+)/)?.[1]);
+    expect(deletedTables).toEqual(["sync_outbox", "observed_points", "segment_events", "hike_summaries", "hikes"]);
   });
 });
