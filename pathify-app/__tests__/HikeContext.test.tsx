@@ -13,6 +13,7 @@ const mockPauseDurableRecording = jest.fn();
 const mockResumeDurableRecording = jest.fn();
 const mockFinishDurableRecording = jest.fn();
 const mockGetHikeSnapshot = jest.fn();
+const mockAcknowledgePendingCompletionReview = jest.fn();
 const mockPruneAbandonedDrafts = jest.fn().mockResolvedValue(undefined);
 
 jest.mock("@/context/AuthContext", () => ({
@@ -35,6 +36,7 @@ jest.mock("@/utils/database", () => ({
 jest.mock("@/utils/database/recordingDatabase", () => ({
   getRecordingRepository: jest.fn(async () => ({
     getHikeSnapshot: mockGetHikeSnapshot,
+    acknowledgePendingCompletionReview: mockAcknowledgePendingCompletionReview,
     pruneAbandonedDrafts: mockPruneAbandonedDrafts,
   })),
 }));
@@ -178,6 +180,7 @@ function Probe() {
       <Text testID="share">{context.recordingState.operational.share}</Text>
       <Pressable testID="pause" onPress={() => void context.pauseRecording()} />
       <Pressable testID="finish" onPress={() => void context.finishRecording()} />
+      <Pressable testID="acknowledge" onPress={() => void context.acknowledgeCompletionReview("hike-a")} />
     </>
   );
 }
@@ -197,6 +200,47 @@ describe("HikeContext recovery ownership", () => {
     mockPauseDurableRecording.mockResolvedValue("applied");
     mockResumeDurableRecording.mockResolvedValue("applied");
     mockFinishDurableRecording.mockResolvedValue({ hikeId: "hike-a" });
+    mockAcknowledgePendingCompletionReview.mockResolvedValue({ status: "acknowledged" });
+  });
+
+  it("acknowledges only the current owner's durable completion pointer", async () => {
+    mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "completed", hikeId: "hike-a" });
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "completion")).toBe("hike-a"));
+
+    fireEvent.press(screen.getByTestId("acknowledge"));
+
+    await waitFor(() => expect(text(screen, "completion")).toBe("none"));
+    expect(mockAcknowledgePendingCompletionReview).toHaveBeenCalledWith("hike-a", "owner-a");
+  });
+
+  it("preserves a newer owner-matching review pointer when an older screen closes", async () => {
+    mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "completed", hikeId: "hike-a" });
+    mockAcknowledgePendingCompletionReview.mockResolvedValueOnce({
+      status: "superseded",
+      hikeId: "hike-newer",
+    });
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "completion")).toBe("hike-a"));
+
+    fireEvent.press(screen.getByTestId("acknowledge"));
+
+    await waitFor(() => expect(text(screen, "completion")).toBe("hike-newer"));
+  });
+
+  it("does not project the prior owner's completion when new-owner recovery fails", async () => {
+    mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "completed", hikeId: "hike-a" });
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "completion")).toBe("hike-a"));
+
+    mockRecoverDurableRecording.mockRejectedValueOnce(new Error("owner-b recovery failed"));
+    mockAuthState = { isHydrating: false, user: { id: "owner-b", email: "b@example.com" } };
+    screen.rerender(<HikeProvider><Probe /></HikeProvider>);
+
+    await waitFor(() => expect(text(screen, "hydrating")).toBe("false"));
+    expect(text(screen, "completion")).toBe("none");
+    expect(text(screen, "owner")).toBe("none");
+    expect(text(screen, "lifecycle")).toBe("draft");
   });
 
   it("queues a new owner and never publishes the prior owner's in-flight recovery", async () => {

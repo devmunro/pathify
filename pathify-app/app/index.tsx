@@ -7,7 +7,7 @@ import { useHike } from "@/context/HikeContext";
 export default function Index() {
   const router = useRouter();
   const { isAuthenticated, isHydrating } = useAuth();
-  const { isRecorderHydrating, isRecording, isLocked } = useHike();
+  const { isRecorderHydrating, isRecording, isLocked, recoveredCompletionId } = useHike();
 
   useEffect(() => {
     if (isHydrating || isRecorderHydrating) {
@@ -21,11 +21,24 @@ export default function Index() {
         return;
       }
 
-      router.replace(isRecording || isLocked ? "/(tabs)/map" : "/(tabs)/home");
+      if (isRecording || isLocked) {
+        router.replace("/(tabs)/map");
+        return;
+      }
+
+      if (recoveredCompletionId) {
+        router.replace({
+          pathname: "/hike/finish",
+          params: { hikeId: recoveredCompletionId },
+        });
+        return;
+      }
+
+      router.replace("/(tabs)/home");
     }, 50);
 
     return () => clearTimeout(timer);
-  }, [isAuthenticated, isHydrating, isLocked, isRecorderHydrating, isRecording, router]);
+  }, [isAuthenticated, isHydrating, isLocked, isRecorderHydrating, isRecording, recoveredCompletionId, router]);
 
   return (
     <AuthLoadingScreen label="Restoring your Pathify session..." />

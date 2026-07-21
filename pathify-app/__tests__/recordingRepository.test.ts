@@ -14,8 +14,10 @@ const result: SqlResult = { changes: 1, lastInsertRowId: 1 };
 
 class FakeRecordingDatabase implements RecordingDatabase {
   public statements: Array<{ sql: string; params: unknown[] }> = [];
+  public reads: Array<{ sql: string; params: unknown[] }> = [];
   public outboxCount = 0;
   public session: string | null = null;
+  public completionReviews = new Map<string, string>();
   public transactionCount = 0;
   public hikeRow: Record<string, unknown> | null = null;
   public activeRows: Record<string, unknown>[] | null = null;
@@ -48,9 +50,28 @@ class FakeRecordingDatabase implements RecordingDatabase {
       if (this.hikeRow) this.hikeRow = { ...this.hikeRow, lifecycle: params[0] };
     }
     if (sql.includes("INSERT INTO sync_outbox")) this.outboxCount += 1;
-    if (sql.includes("local_database_metadata") && sql.includes("INSERT")) this.session = String(params[1]);
-    if (sql.includes("UPDATE local_database_metadata")) this.session = String(params[0]);
-    if (sql.includes("DELETE FROM local_database_metadata")) this.session = null;
+    if (sql.includes("local_database_metadata") && sql.includes("INSERT")) {
+      const key = String(params[0]);
+      if (key === "active_recording_session") this.session = String(params[1]);
+      else this.completionReviews.set(key, String(params[1]));
+    }
+    if (sql.includes("UPDATE local_database_metadata")) {
+      const key = String(params[2]);
+      if (key === "active_recording_session") this.session = String(params[0]);
+      else this.completionReviews.set(key, String(params[0]));
+    }
+    if (sql.includes("DELETE FROM local_database_metadata")) {
+      const key = String(params[0]);
+      if (key === "active_recording_session") {
+        const existed = this.session !== null;
+        this.session = null;
+        return { ...result, changes: existed ? 1 : 0 };
+      }
+      const current = this.completionReviews.get(key);
+      if (sql.includes("AND value = ?") && current !== params[1]) return { ...result, changes: 0 };
+      const existed = this.completionReviews.delete(key);
+      return { ...result, changes: existed ? 1 : 0 };
+    }
     if (sql.includes("SET lifecycle = 'start_failed'")) {
       this.lifecycleRow = { lifecycle: "start_failed" };
       if (this.hikeRow) this.hikeRow = { ...this.hikeRow, lifecycle: "start_failed" };
@@ -58,12 +79,23 @@ class FakeRecordingDatabase implements RecordingDatabase {
     return result;
   }
 
-  async getFirstAsync<T>(sql: string): Promise<T | null> {
-    if (sql.includes("SELECT value")) return this.session ? ({ value: this.session } as T) : null;
-    if (sql.includes("SELECT lifecycle, owner_id")) return this.hikeRow as T | null;
+  async getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null> {
+    this.reads.push({ sql, params });
+    if (sql.includes("SELECT value")) {
+      const key = String(params[0]);
+      const value = key === "active_recording_session" ? this.session : this.completionReviews.get(key);
+      return value ? ({ value } as T) : null;
+    }
+    if (sql.includes("SELECT lifecycle, owner_id")) {
+      if (sql.includes("AND owner_id = ?") && this.hikeRow?.owner_id !== params[1]) return null;
+      return this.hikeRow as T | null;
+    }
     if (sql.includes("SELECT lifecycle")) return this.lifecycleRow as T | null;
     if (sql.includes("FROM hike_summaries")) return this.summaryRow as T | null;
-    if (sql.includes("FROM hikes")) return this.hikeRow as T | null;
+    if (sql.includes("FROM hikes")) {
+      if (sql.includes("AND owner_id = ?") && this.hikeRow?.owner_id !== params[1]) return null;
+      return this.hikeRow as T | null;
+    }
     return { count: this.outboxCount } as T;
   }
 
@@ -547,6 +579,37 @@ describe("PATH-014 recorder schema", () => {
     expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(111.195, 2);
     expect(snapshot?.points[0]).toMatchObject({ schema_version: 1, lat: 0, lng: 0, accepted: true });
     expect(snapshot?.points[0].id).toBe(createLocalPointId("hike-1", "session-1", 0));
+  });
+
+  it("scopes finish-screen snapshot reads to the authenticated owner", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-owned", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "completed_local", title: "Owned hike", notes: null,
+      started_at: "2026-07-12T09:00:00.000Z", finished_at: "2026-07-12T09:01:00.000Z",
+      latest_sequence: -1, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:01:00.000Z",
+    };
+    database.eventRows = [
+      { event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      { event_type: "completed", occurred_at: "2026-07-12T09:01:00.000Z" },
+    ];
+    const repository = new RecordingRepository(database);
+
+    await expect(repository.getOwnedHikeSnapshot("hike-owned", "owner-1")).resolves.toMatchObject({
+      hike: { client_hike_id: "hike-owned", owner_id: "owner-1" },
+    });
+    await expect(repository.getOwnedHikeSnapshot("hike-owned", "owner-2")).resolves.toBeNull();
+    expect(database.statements).toEqual([]);
+    expect(database.reads).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        sql: expect.stringContaining("AND owner_id = ?"),
+        params: ["hike-owned", "owner-1"],
+      }),
+      expect.objectContaining({
+        sql: expect.stringContaining("AND owner_id = ?"),
+        params: ["hike-owned", "owner-2"],
+      }),
+    ]));
   });
 
   it("projects active and paused duration at an injected clock while completed time stays terminal", async () => {
@@ -1163,6 +1226,7 @@ describe("PATH-022 atomic recorder lifecycle", () => {
   it("commits finish intent before completion and removes the matching session atomically", async () => {
     const database = new FakeRecordingDatabase();
     database.lifecycleRow = { lifecycle: "recording" };
+    database.hikeRow = { owner_id: "owner-1", lifecycle: "recording" };
     database.eventRows = [{ event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" }];
     database.summaryRow = {
       distance_m: 0, elapsed_time_s: 0, moving_time_s: 0, paused_time_s: 0,
@@ -1202,11 +1266,25 @@ describe("PATH-022 atomic recorder lifecycle", () => {
     expect(database.session).toBeNull();
     expect(database.statements.some(({ sql }) => sql.includes("'summary'") && sql.includes("'update'"))).toBe(true);
     expect(database.statements.some(({ sql }) => sql.includes("'hike'") && sql.includes("'update'"))).toBe(true);
+    await expect(repository.getPendingCompletionReview("owner-1")).resolves.toBe("hike-finish");
+    await expect(repository.acknowledgePendingCompletionReview("different-hike", "owner-1")).resolves.toEqual({
+      status: "superseded",
+      hikeId: "hike-finish",
+    });
+    await expect(repository.getPendingCompletionReview("owner-1")).resolves.toBe("hike-finish");
+    await expect(repository.acknowledgePendingCompletionReview("hike-finish", "owner-1")).resolves.toEqual({
+      status: "acknowledged",
+    });
+    await expect(repository.getPendingCompletionReview("owner-1")).resolves.toBeNull();
+    await expect(repository.acknowledgePendingCompletionReview("hike-finish", "owner-1")).resolves.toEqual({
+      status: "already_absent",
+    });
   });
 
   it("rewrites stale numeric summary fields when finalization rebuilds the metric accumulator", async () => {
     const database = new FakeRecordingDatabase();
     database.lifecycleRow = { lifecycle: "recording" };
+    database.hikeRow = { owner_id: "owner-1", lifecycle: "recording" };
     database.pointRows = [{
       id: 1, hike_id: "hike-rebuild", device_session_id: "session-rebuild", sequence: 0,
       segment_id: "segment-rebuild", latitude: 54, longitude: -2, altitude_m: 100,
@@ -1264,6 +1342,7 @@ describe("PATH-022 atomic recorder lifecycle", () => {
   it("rolls lifecycle back and preserves finish intent when a completion fact fails", async () => {
     const database = new TransitionRollbackDatabase();
     database.lifecycleRow = { lifecycle: "recording" };
+    database.hikeRow = { owner_id: "owner-1", lifecycle: "recording" };
     const repository = new RecordingRepository(database);
     await repository.activateRecordingSession(
       { hikeId: "hike-finish", deviceSessionId: "session-finish", segmentId: "segment-finish", nextSequence: 0 },

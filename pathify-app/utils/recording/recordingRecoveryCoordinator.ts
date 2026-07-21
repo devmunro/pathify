@@ -16,6 +16,7 @@ type LocationTaskController = Pick<
 
 export type RecordingRecoveryRepository = {
   recoverActiveRecording(options: RecordingRecoveryOptions): Promise<RecoveredRecording | null>;
+  getPendingCompletionReview(ownerId: string): Promise<string | null>;
   confirmPreparedStart(input: ConfirmRecordingStartInput): Promise<string>;
   failPreparedStart(hikeId: string, operationId: string, failedAt: string): Promise<boolean>;
   finalizeRecordingFinish(input: FinalizeRecordingFinishInput): Promise<string>;
@@ -157,7 +158,16 @@ export async function recoverDurableRecording(
         throw new RecordingRecoveryCoordinatorError("stop_orphan_task", error);
       }
     }
-    return { kind: "none" };
+    try {
+      const pendingCompletionId = await dependencies.repository.getPendingCompletionReview(
+        dependencies.ownerId
+      );
+      return pendingCompletionId
+        ? { kind: "completed", hikeId: pendingCompletionId }
+        : { kind: "none" };
+    } catch (error) {
+      throw new RecordingRecoveryCoordinatorError("load_checkpoint", error);
+    }
   }
 
   const pending = recording.session.pendingOperation;

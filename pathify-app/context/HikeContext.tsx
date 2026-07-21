@@ -54,6 +54,7 @@ interface HikeContextType {
   pauseRecording: () => Promise<void>;
   resumeRecording: () => Promise<void>;
   finishRecording: () => Promise<{ hikeId: string } | null>;
+  acknowledgeCompletionReview: (hikeId: string) => Promise<boolean>;
   lastUpdateTime: number;
   recordingState: RecordingState;
   gpsTelemetry: {
@@ -281,6 +282,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (error) {
         if (ownerScopeRef.current !== scope) return;
         logger.error("Failed to reconcile durable local hike", error);
+        setRecoveredCompletionId(null);
         const fallback = error instanceof RecordingRecoveryCoordinatorError
           ? error.fallbackRecording
           : undefined;
@@ -291,6 +293,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           activeHike.current = null;
           setRecordingSnapshot(null);
+          setTransientLifecycle("draft");
         }
         setOperational((current) => ({
           ...current,
@@ -699,6 +702,31 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const acknowledgeCompletionReview = async (hikeId: string) => {
+    const commandScope = ownerScopeRef.current;
+    if (recorderHydrating || !user?.id || commandScope.ownerId !== user.id) return false;
+    try {
+      const repository = await getRecordingRepository();
+      if (!repository) throw new Error("Durable completion review is only available in the native app.");
+      if (ownerScopeRef.current !== commandScope) return false;
+      const acknowledgement = await repository.acknowledgePendingCompletionReview(
+        hikeId,
+        commandScope.ownerId
+      );
+      if (ownerScopeRef.current !== commandScope) return false;
+      setRecoveredCompletionId((current) => acknowledgement.status === "superseded"
+        ? acknowledgement.hikeId
+        : current === hikeId ? null : current);
+      return true;
+    } catch (error) {
+      if (ownerScopeRef.current === commandScope) {
+        logger.error("Failed to acknowledge durable completion review", error);
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+      }
+      return false;
+    }
+  };
+
   return (
     <HikeContext.Provider value={{
       isRecorderHydrating: recorderHydrating,
@@ -716,6 +744,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pauseRecording,
       resumeRecording,
       finishRecording,
+      acknowledgeCompletionReview,
       lastUpdateTime,
       recordingState,
       gpsTelemetry,

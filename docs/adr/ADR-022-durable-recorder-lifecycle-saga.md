@@ -34,7 +34,7 @@ PATH-021’s compensated boundary remains: native state is verified, then SQLite
 
 1. In SQLite, attach a stable pending-finish operation and the prior lifecycle to the active session.
 2. Stop the native task and verify that it is stopped.
-3. In one exclusive transaction, compare-and-set the prior lifecycle to `completed_local`, append the terminal event/outbox facts, checkpoint versioned provisional metrics, and delete the matching active session.
+3. In one exclusive transaction, compare-and-set the prior lifecycle to `completed_local`, append the terminal event/outbox facts, checkpoint versioned provisional metrics, write the owner-scoped pending-review pointer required by ADR-024, and delete the matching active session.
 4. Return the committed local hike ID. Navigation is permitted only from that result and carries only the ID.
 
 If stop or finalisation fails, restore the native state implied by the prior lifecycle and cancel the finish intent. If compensation fails, keep the intent recoverable and surface degraded operational state.

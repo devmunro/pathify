@@ -92,6 +92,7 @@ function createHarness(options: {
   sequenceGapDetected?: boolean;
   failure?: Failure;
   noRecording?: boolean;
+  pendingCompletionId?: string | null;
   now?: string;
   recordingIntervalStartedAt?: string | null;
   lastCurrentSegmentReceivedAt?: string | null;
@@ -135,6 +136,11 @@ function createHarness(options: {
               lastCurrentSegmentReceivedAt: options.lastCurrentSegmentReceivedAt,
             })
           : null;
+      },
+      async getPendingCompletionReview(ownerId) {
+        calls.push("db:pending-completion");
+        expect(ownerId).toBe("owner-1");
+        return options.pendingCompletionId ?? null;
       },
       async confirmPreparedStart(input) {
         calls.push("db:confirm-start");
@@ -370,7 +376,25 @@ describe("durable recorder recovery coordinator", () => {
     const harness = createHarness({ noRecording: true, running: true });
 
     await expect(recoverDurableRecording(harness.dependencies)).resolves.toEqual({ kind: "none" });
-    expect(harness.calls).toEqual(["db:recover", "native:query:true", "native:stop", "native:query:false"]);
+    expect(harness.calls).toEqual([
+      "db:recover", "native:query:true", "native:stop", "native:query:false", "db:pending-completion",
+    ]);
+  });
+
+  it("restores a fully committed completion after a crash before finish navigation", async () => {
+    const harness = createHarness({
+      noRecording: true,
+      running: false,
+      pendingCompletionId: "completed-hike",
+    });
+
+    await expect(recoverDurableRecording(harness.dependencies)).resolves.toEqual({
+      kind: "completed",
+      hikeId: "completed-hike",
+    });
+    expect(harness.calls).toEqual([
+      "db:recover", "native:query:false", "db:pending-completion",
+    ]);
   });
 
   it.each([

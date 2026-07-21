@@ -1,117 +1,256 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, Dimensions, KeyboardAvoidingView, Platform } from 'react-native';
-import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { api } from '../../utils/api';
-import * as Haptics from 'expo-haptics';
-import { useToast } from '../../components/ToastProvider';
-import { 
-  metersToFeet, 
-  formatDuration 
-} from '../../utils/geo';
-import { THEME } from '@/constants/Theme';
-import { logger } from '@/utils/logger';
-import { toApiRoutePoint, type RecordedRouteTuple } from '@/utils/routePoints';
-import { useHike } from '@/context/HikeContext';
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Dimensions,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+
+import { useToast } from "@/components/ToastProvider";
+import { THEME } from "@/constants/Theme";
+import { useAuth } from "@/context/AuthContext";
+import { useHike } from "@/context/HikeContext";
+import type { HikeLifecycle } from "@/types/contracts/v1";
+import { getRecordingRepository } from "@/utils/database/recordingDatabase";
+import type { LocalHikeSnapshot } from "@/utils/database/recordingRepository";
+import { formatDuration, metersToFeet } from "@/utils/geo";
+import { logger } from "@/utils/logger";
 
 const { width, height } = Dimensions.get("window");
+const DEFAULT_TITLE = "Afternoon Adventure";
+const MAX_LOCAL_HIKE_ID_LENGTH = 128;
+const REVIEWABLE_LIFECYCLES: readonly HikeLifecycle[] = ["completed_local"];
 
-/**
- * Post-hike summary and save screen.
- * Allows users to title their journey and review final stats before saving to collection.
- */
+type FinishLoadState =
+  | { status: "loading"; key: string | null }
+  | { status: "not_found"; key: string | null }
+  | { status: "wrong_lifecycle"; key: string; lifecycle: HikeLifecycle }
+  | { status: "error"; key: string }
+  | { status: "ready"; key: string; snapshot: LocalHikeSnapshot };
+
+function normalizeHikeId(raw: string | string[] | undefined): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_LOCAL_HIKE_ID_LENGTH) return null;
+  return raw.trim() === raw && raw.trim().length > 0 ? raw : null;
+}
+
+function FinishStatus({
+  title,
+  message,
+  loading = false,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  message: string;
+  loading?: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <View style={styles.statusContainer}>
+      <Stack.Screen options={{ title: "Finish Journey" }} />
+      {loading && <ActivityIndicator testID="finish-loading" size="large" color={THEME.primary} />}
+      <Text style={styles.statusTitle}>{title}</Text>
+      <Text style={styles.statusMessage}>{message}</Text>
+      {actionLabel && onAction && (
+        <TouchableOpacity style={styles.statusButton} onPress={onAction}>
+          <Text style={styles.statusButtonText}>{actionLabel}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
+
+/** Loads and reviews one durable local completion addressed only by its local ID. */
 export default function FinishHike() {
   const params = useLocalSearchParams();
   const router = useRouter();
   const { showToast } = useToast();
-  const { recordingHike, recordingPoints } = useHike();
-  
-  const [title, setTitle] = useState("Afternoon Adventure");
-  const [description, setDescription] = useState("");
-  const [isSaving, setIsSaving] = useState(false);
+  const { isHydrating, user } = useAuth();
+  const { acknowledgeCompletionReview } = useHike();
+  const hikeId = normalizeHikeId(params.hikeId);
+  const loadKey = hikeId && user?.id ? JSON.stringify([user.id, hikeId]) : null;
+  const latestLoadKeyRef = useRef(loadKey);
+  const mountedRef = useRef(true);
+  const commandInFlightRef = useRef(false);
+  latestLoadKeyRef.current = loadKey;
 
-  const canonicalHike = recordingHike && (!params.hikeId || params.hikeId === recordingHike.client_hike_id)
-    ? recordingHike
-    : null;
-  const distanceKm = canonicalHike ? canonicalHike.metrics.distance_m / 1000 : (Number(params.distance) || 0) / 1000;
-  const durationSec = canonicalHike ? canonicalHike.metrics.elapsed_time_s : Number(params.duration) || 0;
-  const elevationGain = canonicalHike ? canonicalHike.metrics.elevation_gain_m : Number(params.elevation) || 0;
-  const parsePath = () => {
-    try {
-      return JSON.parse((params.path as string) || "[]");
-    } catch (error) {
-      logger.error("Failed to parse recorded hike path", error);
-      return [];
-    }
-  };
-  const path = canonicalHike
-    ? recordingPoints
-      .filter((point) => point.accepted === true)
-      .map((point) => [point.lng, point.lat, point.altitude, point.observed_at])
-    : parsePath();
-  const parseStartTime = () => {
-    const raw = params.startTime;
-    if (!raw) {
-      return new Date();
+  const [loadState, setLoadState] = useState<FinishLoadState>({ status: "loading", key: null });
+  const [retryEpoch, setRetryEpoch] = useState(0);
+  const [isClosing, setIsClosing] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isHydrating) return;
+    if (!hikeId || !user?.id || !loadKey) {
+      setLoadState({ status: "not_found", key: null });
+      return;
     }
 
-    const asNumber = Number(raw);
-    if (!Number.isNaN(asNumber) && asNumber > 0) {
-      return new Date(asNumber);
-    }
+    let cancelled = false;
+    const ownerId = user.id;
+    setLoadState({ status: "loading", key: loadKey });
 
-    const parsed = new Date(String(raw));
-    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  };
-  const hikeStartDate = canonicalHike ? new Date(canonicalHike.start_time) : parseStartTime();
+    void (async () => {
+      try {
+        const repository = await getRecordingRepository();
+        if (!repository) throw new Error("Durable hike storage is unavailable on this platform.");
+        const snapshot = await repository.getOwnedHikeSnapshot(hikeId, ownerId);
+        if (cancelled) return;
+        if (!snapshot || snapshot.hike.owner_id !== ownerId) {
+          setLoadState({ status: "not_found", key: loadKey });
+          return;
+        }
+        if (!REVIEWABLE_LIFECYCLES.includes(snapshot.hike.lifecycle)) {
+          setLoadState({ status: "wrong_lifecycle", key: loadKey, lifecycle: snapshot.hike.lifecycle });
+          return;
+        }
 
-  const feet = metersToFeet(elevationGain);
-  
-  const averagePace = distanceKm > 0 ? (durationSec / 60) / distanceKm : 0;
-  const isPathValid = path && path.length >= 2 && distanceKm > 0.01;
-
-  const handleSave = async () => {
-    if (isSaving) return;
-    setIsSaving(true);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    
-    // Transform path to object format expected by backend
-    const formattedPath = path.map((point: RecordedRouteTuple, index: number) =>
-      toApiRoutePoint(
-        point,
-        // Compatibility for recordings created before timestamps were added.
-        new Date(hikeStartDate.getTime() + (index * 1000)).toISOString(),
-      ),
-    );
-
-    try {
-      const response = await api.hikes.create({
-        title,
-        description,
-        distance_km: distanceKm,
-        duration_minutes: durationSec / 60,
-        elevation_gain_m: elevationGain,
-        path: formattedPath,
-        is_completed: true,
-        start_time: hikeStartDate.toISOString()
-      });
-      
-      if ("queued" in response && response.queued) {
-        showToast("Hike saved locally and will sync when online!", "success");
-      } else {
-        showToast("Hike saved successfully!", "success");
+        setLoadState({ status: "ready", key: loadKey, snapshot });
+      } catch (error) {
+        if (cancelled) return;
+        logger.error("Failed to load durable completed hike", error);
+        setLoadState({ status: "error", key: loadKey });
       }
-      // Go to the activity tab
-      router.replace("/(tabs)/activity");
-    } catch (error) {
-      logger.error("Failed to save hike", error);
-      showToast("Could not save hike. Try again?", "error");
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hikeId, isHydrating, loadKey, retryEpoch, user?.id]);
+
+  if (isHydrating) {
+    return (
+      <FinishStatus
+        title="Loading hike"
+        message="Checking your Pathify session..."
+        loading
+      />
+    );
+  }
+
+  if (!hikeId) {
+    return (
+      <FinishStatus
+        title="Invalid hike link"
+        message="This finish link does not contain a valid local hike ID."
+        actionLabel="Back to Map"
+        onAction={() => router.replace("/(tabs)/map")}
+      />
+    );
+  }
+
+  if (!user?.id) {
+    return (
+      <FinishStatus
+        title="Hike unavailable"
+        message="Sign in to review this completed hike."
+        actionLabel="Sign In"
+        onAction={() => router.replace("/auth/signin")}
+      />
+    );
+  }
+
+  const currentState = loadState.key === loadKey
+    ? loadState
+    : { status: "loading", key: loadKey } as const;
+
+  if (currentState.status === "loading") {
+    return (
+      <FinishStatus
+        title="Loading hike"
+        message="Reading your completed hike from this device..."
+        loading
+      />
+    );
+  }
+
+  if (currentState.status === "not_found") {
+    return (
+      <FinishStatus
+        title="Hike unavailable"
+        message="This completed hike was not found for the signed-in account."
+        actionLabel="Back to Map"
+        onAction={() => router.replace("/(tabs)/map")}
+      />
+    );
+  }
+
+  if (currentState.status === "wrong_lifecycle") {
+    return (
+      <FinishStatus
+        title="Hike is not ready"
+        message="Only a locally completed hike can be reviewed from this screen."
+        actionLabel="Back to Map"
+        onAction={() => router.replace("/(tabs)/map")}
+      />
+    );
+  }
+
+  if (currentState.status === "error") {
+    return (
+      <FinishStatus
+        title="Could not load hike"
+        message="Your completed hike remains on this device. Try loading it again."
+        actionLabel="Try Again"
+        onAction={() => setRetryEpoch((current) => current + 1)}
+      />
+    );
+  }
+
+  const snapshot = currentState.snapshot;
+  const acceptedPoints = snapshot.points.filter((point) => point.accepted === true);
+  const distanceKm = snapshot.hike.metrics.distance_m / 1000;
+  const durationSec = snapshot.hike.metrics.elapsed_time_s;
+  const elevationGain = snapshot.hike.metrics.elevation_gain_m;
+  const feet = metersToFeet(elevationGain);
+  const averagePace = distanceKm > 0 ? (durationSec / 60) / distanceKm : 0;
+  const isPathValid = acceptedPoints.length >= 2 && distanceKm > 0.01;
+
+  const handleCloseLocalReview = async () => {
+    if (commandInFlightRef.current) return;
+    const commandKey = loadKey;
+    if (!commandKey || latestLoadKeyRef.current !== commandKey) return;
+    commandInFlightRef.current = true;
+    setIsClosing(true);
+    try {
+      const acknowledged = await acknowledgeCompletionReview(snapshot.hike.client_hike_id);
+      if (!mountedRef.current || latestLoadKeyRef.current !== commandKey) return;
+      if (!acknowledged) {
+        showToast("The local review could not be closed. Your hike remains on this device.", "error");
+        return;
+      }
+      router.replace("/(tabs)/map");
     } finally {
-      setIsSaving(false);
+      commandInFlightRef.current = false;
+      if (mountedRef.current) setIsClosing(false);
     }
   };
 
-  const StatCard = ({ icon, label, value, subValue }: any) => (
+  const handleReviewLater = () => {
+    if (commandInFlightRef.current) return;
+    router.replace("/(tabs)/map");
+  };
+
+  const StatCard = ({ icon, label, value, subValue }: {
+    icon: React.ComponentProps<typeof Ionicons>["name"];
+    label: string;
+    value: string;
+    subValue?: string;
+  }) => (
     <View style={styles.statCard}>
       <View style={styles.iconCircle}>
         <Ionicons name={icon} size={20} color={THEME.primary} />
@@ -125,55 +264,42 @@ export default function FinishHike() {
   );
 
   return (
-    <KeyboardAvoidingView 
+    <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       style={styles.container}
     >
-      <Stack.Screen options={{ 
+      <Stack.Screen options={{
         title: "Finish Journey",
         headerTransparent: true,
         headerLeft: () => (
-          <TouchableOpacity 
-            onPress={() => router.back()}
-            style={styles.backButton}
+          <TouchableOpacity
+            onPress={() => {
+              if (!commandInFlightRef.current) router.back();
+            }}
+            style={[styles.backButton, isClosing && styles.disabledAction]}
+            disabled={isClosing}
           >
             <Ionicons name="arrow-back" size={24} color={THEME.surface_container_lowest} />
           </TouchableOpacity>
         ),
-        headerTitleStyle: { color: THEME.surface_container_lowest, fontFamily: THEME.fonts.title }
+        headerTitleStyle: { color: THEME.surface_container_lowest, fontFamily: THEME.fonts.title },
       }} />
 
       <ScrollView showsVerticalScrollIndicator={false}>
         <View style={styles.cover} />
-        
         <View style={styles.content}>
           <View style={styles.header}>
             <Text style={styles.subtitle}>GREAT WORK!</Text>
             <Text style={styles.title}>Hike Complete</Text>
           </View>
 
-          <View style={styles.inputSection}>
+          <View style={styles.summarySection}>
             <Text style={styles.label}>HIKE TITLE</Text>
-            <TextInput 
-              style={styles.input}
-              value={title}
-              onChangeText={setTitle}
-              placeholder="Give your journey a name..."
-              placeholderTextColor={THEME.text_dim}
-            />
-            
+            <Text style={styles.summaryValue}>{snapshot.hike.title.trim() || DEFAULT_TITLE}</Text>
             <Text style={styles.label}>NOTES (OPTIONAL)</Text>
-            <TextInput 
-              style={[styles.input, styles.textArea]}
-              value={description}
-              onChangeText={setDescription}
-              placeholder="How was the trail? Any sights worth noting?"
-              placeholderTextColor={THEME.text_dim}
-              multiline
-              numberOfLines={3}
-            />
+            <Text style={styles.summaryValue}>{snapshot.hike.notes?.trim() || "No notes recorded"}</Text>
           </View>
-          
+
           {!isPathValid && (
             <View style={styles.warningCard}>
               <View style={styles.warningHeader}>
@@ -181,58 +307,55 @@ export default function FinishHike() {
                 <Text style={styles.warningTitle}>Insufficient Data</Text>
               </View>
               <Text style={styles.warningText}>
-                We didn&apos;t detect enough movement (at least 10m) to save a valid journey.
-                This can happen if:
-                {"\n"}• You haven&apos;t walked far enough.
-                {"\n"}• Your GPS signal was weak.
+                We recorded fewer than 10 metres of accepted movement. This completion will still remain on your device.
               </Text>
             </View>
           )}
 
           <View style={styles.mainStats}>
-              <View style={styles.mainStat}>
-                 <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
-                 <Text style={styles.mainStatLab}>KILOMETERS</Text>
-              </View>
-              <View style={styles.divider} />
-              <View style={styles.mainStat}>
-                 <Text style={styles.mainStatVal}>{formatDuration(durationSec / 60)}</Text>
-                 <Text style={styles.mainStatLab}>DURATION</Text>
-              </View>
-             <View style={styles.divider} />
-             <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{Math.round(feet).toLocaleString()}</Text>
-                <Text style={styles.mainStatLab}>FEET UP</Text>
-             </View>
+            <View style={styles.mainStat}>
+              <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
+              <Text style={styles.mainStatLab}>KILOMETERS</Text>
+            </View>
+            <View style={styles.divider} />
+            <View style={styles.mainStat}>
+              <Text style={styles.mainStatVal}>{formatDuration(durationSec / 60)}</Text>
+              <Text style={styles.mainStatLab}>DURATION</Text>
+            </View>
+            <View style={styles.divider} />
+            <View style={styles.mainStat}>
+              <Text style={styles.mainStatVal}>{Math.round(feet).toLocaleString()}</Text>
+              <Text style={styles.mainStatLab}>FEET UP</Text>
+            </View>
           </View>
 
           <View style={styles.statsGrid}>
-             <StatCard 
-               icon="speedometer-outline" 
-               label="AVERAGE PACE" 
-               value={averagePace > 0 && isFinite(averagePace) ? `${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, '0')}"` : "N/A"}
-               subValue="min / km"
-             />
+            <StatCard
+              icon="speedometer-outline"
+              label="AVERAGE PACE"
+              value={averagePace > 0 && Number.isFinite(averagePace)
+                ? `${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, "0")}"`
+                : "N/A"}
+              subValue="min / km"
+            />
           </View>
 
-          <TouchableOpacity 
-            style={[
-              styles.saveButton, 
-              (isSaving || !isPathValid) && { opacity: 0.5, backgroundColor: isPathValid ? THEME.primary : THEME.text_dim }
-            ]}
-            onPress={handleSave}
-            disabled={isSaving || !isPathValid}
+          <TouchableOpacity
+            style={[styles.saveButton, isClosing && styles.disabledAction]}
+            onPress={handleCloseLocalReview}
+            disabled={isClosing}
           >
             <Text style={styles.saveButtonText}>
-              {!isPathValid ? "No Route Recorded" : isSaving ? "Saving Journey..." : "Save to My Collection"}
+              {isClosing ? "Closing Review..." : "Keep on Device & Close Review"}
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity 
-            style={styles.discardButton}
-            onPress={() => router.replace("/(tabs)/map")}
+          <TouchableOpacity
+            style={[styles.reviewLaterButton, isClosing && styles.disabledAction]}
+            onPress={handleReviewLater}
+            disabled={isClosing}
           >
-            <Text style={styles.discardButtonText}>Discard Hike</Text>
+            <Text style={styles.reviewLaterButtonText}>Review Later</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -242,159 +365,180 @@ export default function FinishHike() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: THEME.surface },
-  backButton: { 
-    marginLeft: 16, 
-    backgroundColor: THEME.scrim, 
-    padding: 8, 
-    borderRadius: 24,
-    marginTop: 40
+  statusContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 32,
+    backgroundColor: THEME.surface,
   },
-  cover: { width: '100%', height: 220, backgroundColor: THEME.primary },
-  content: { 
-    padding: 24, 
-    backgroundColor: THEME.surface, 
-    marginTop: -40, 
-    borderTopLeftRadius: 40, 
+  statusTitle: {
+    marginTop: 20,
+    fontFamily: THEME.fonts.display,
+    fontSize: 28,
+    color: THEME.primary,
+    textAlign: "center",
+  },
+  statusMessage: {
+    marginTop: 12,
+    fontFamily: THEME.fonts.body,
+    fontSize: 15,
+    lineHeight: 22,
+    color: THEME.text_dim,
+    textAlign: "center",
+  },
+  statusButton: {
+    marginTop: 24,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+    borderRadius: THEME.radius.md,
+    backgroundColor: THEME.primary,
+  },
+  statusButtonText: {
+    fontFamily: THEME.fonts.title,
+    fontWeight: "800",
+    color: THEME.surface_container_lowest,
+  },
+  backButton: {
+    marginLeft: 16,
+    backgroundColor: THEME.scrim,
+    padding: 8,
+    borderRadius: 24,
+    marginTop: 40,
+  },
+  cover: { width: "100%", height: 220, backgroundColor: THEME.primary },
+  content: {
+    padding: 24,
+    backgroundColor: THEME.surface,
+    marginTop: -40,
+    borderTopLeftRadius: 40,
     borderTopRightRadius: 40,
-    minHeight: height - 200
+    minHeight: height - 200,
   },
   header: { marginBottom: 24 },
-  subtitle: { 
+  subtitle: {
     fontFamily: THEME.fonts.title,
-    fontSize: 10, 
-    fontWeight: "900", 
-    color: THEME.secondary, 
-    letterSpacing: 2 
+    fontSize: 10,
+    fontWeight: "900",
+    color: THEME.secondary,
+    letterSpacing: 2,
   },
-  title: { 
+  title: {
     fontFamily: THEME.fonts.display,
-    fontSize: 32, 
-    color: THEME.primary, 
-    letterSpacing: -1 
+    fontSize: 32,
+    color: THEME.primary,
+    letterSpacing: -1,
   },
-
-  inputSection: { marginBottom: 32 },
-  label: { 
+  summarySection: { marginBottom: 32 },
+  label: {
     fontFamily: THEME.fonts.title,
-    fontSize: 10, 
-    fontWeight: "800", 
-    color: THEME.text_dim, 
-    letterSpacing: 1, 
-    marginBottom: 8 
+    fontSize: 10,
+    fontWeight: "800",
+    color: THEME.text_dim,
+    letterSpacing: 1,
+    marginBottom: 8,
   },
-  input: { 
+  summaryValue: {
     fontFamily: THEME.fonts.body,
-    backgroundColor: THEME.surface_container_lowest, 
-    borderRadius: THEME.radius.md, 
-    padding: 16, 
-    fontSize: 16, 
-    fontWeight: '600', 
+    backgroundColor: THEME.surface_container_lowest,
+    borderRadius: THEME.radius.md,
+    padding: 16,
+    fontSize: 16,
+    fontWeight: "600",
     color: THEME.on_surface,
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: THEME.surface_container
+    borderColor: THEME.surface_container,
   },
-  textArea: { height: 100, textAlignVertical: 'top' },
-
-  mainStats: { 
-    flexDirection: "row", 
-    justifyContent: "space-between", 
-    backgroundColor: THEME.surface_container_lowest, 
-    padding: 24, 
+  mainStats: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    backgroundColor: THEME.surface_container_lowest,
+    padding: 24,
     borderRadius: 32,
     marginBottom: 32,
     shadowColor: THEME.on_surface,
     shadowOpacity: 0.08,
     shadowRadius: 15,
-    elevation: 3
+    elevation: 3,
   },
   mainStat: { alignItems: "center", flex: 1 },
-  mainStatVal: { 
-    fontFamily: THEME.fonts.display,
-    fontSize: 24, 
-    color: THEME.primary 
-  },
-  mainStatLab: { 
+  mainStatVal: { fontFamily: THEME.fonts.display, fontSize: 24, color: THEME.primary },
+  mainStatLab: {
     fontFamily: THEME.fonts.title,
-    fontSize: 9, 
-    fontWeight: "700", 
-    color: THEME.text_dim, 
-    marginTop: 4, 
-    letterSpacing: 1 
+    fontSize: 9,
+    fontWeight: "700",
+    color: THEME.text_dim,
+    marginTop: 4,
+    letterSpacing: 1,
   },
-  divider: { width: 1, height: '100%', backgroundColor: THEME.surface_container },
-
-  sectionHeader: { 
-    fontFamily: THEME.fonts.title,
-    fontSize: 11, 
-    fontWeight: "800", 
-    color: THEME.secondary, 
-    letterSpacing: 1.5, 
-    marginBottom: 16 
+  divider: { width: 1, height: "100%", backgroundColor: THEME.surface_container },
+  statsGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    gap: 12,
+    marginBottom: 32,
   },
-  statsGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 12, marginBottom: 32 },
-  statCard: { 
-    width: (width - 60) / 2, 
-    backgroundColor: THEME.surface_container_lowest, 
-    padding: 16, 
-    borderRadius: 24, 
-    flexDirection: 'row', 
-    alignItems: 'center', 
+  statCard: {
+    width: (width - 60) / 2,
+    backgroundColor: THEME.surface_container_lowest,
+    padding: 16,
+    borderRadius: 24,
+    flexDirection: "row",
+    alignItems: "center",
     gap: 12,
     borderWidth: 1,
-    borderColor: THEME.surface_container
+    borderColor: THEME.surface_container,
   },
-  iconCircle: { width: 36, height: 36, borderRadius: 18, backgroundColor: THEME.surface, justifyContent: 'center', alignItems: 'center' },
-  statCardLabel: { 
+  iconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: THEME.surface,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  statCardLabel: {
     fontFamily: THEME.fonts.title,
-    fontSize: 8, 
-    fontWeight: '700', 
-    color: THEME.text_dim, 
-    letterSpacing: 0.5 
+    fontSize: 8,
+    fontWeight: "700",
+    color: THEME.text_dim,
+    letterSpacing: 0.5,
   },
-  statCardValue: { 
+  statCardValue: {
     fontFamily: THEME.fonts.title,
-    fontSize: 16, 
-    fontWeight: '800', 
-    color: THEME.on_surface, 
-    marginTop: 2 
+    fontSize: 16,
+    fontWeight: "800",
+    color: THEME.on_surface,
+    marginTop: 2,
   },
-  statCardSub: { 
-    fontFamily: THEME.fonts.body,
-    fontSize: 9, 
-    color: THEME.text_dim, 
-    marginTop: 1 
-  },
-
-  saveButton: { 
-    backgroundColor: THEME.primary, 
-    paddingVertical: 20, 
-    borderRadius: 20, 
+  statCardSub: { fontFamily: THEME.fonts.body, fontSize: 9, color: THEME.text_dim, marginTop: 1 },
+  saveButton: {
+    backgroundColor: THEME.primary,
+    paddingVertical: 20,
+    borderRadius: 20,
     alignItems: "center",
     marginBottom: 16,
     shadowColor: THEME.primary,
     shadowOpacity: 0.3,
     shadowRadius: 10,
-    elevation: 5
+    elevation: 5,
   },
-  saveButtonText: { 
+  saveButtonText: {
     fontFamily: THEME.fonts.title,
-    color: THEME.surface_container_lowest, 
-    fontSize: 16, 
-    fontWeight: "900" 
+    color: THEME.surface_container_lowest,
+    fontSize: 16,
+    fontWeight: "900",
   },
-  discardButton: { 
-    paddingVertical: 16, 
-    borderRadius: 20, 
-    alignItems: "center",
-    marginBottom: 40
-  },
-  discardButtonText: { 
+  reviewLaterButton: { paddingVertical: 16, borderRadius: 20, alignItems: "center", marginBottom: 40 },
+  reviewLaterButtonText: {
     fontFamily: THEME.fonts.title,
-    color: THEME.error, 
-    fontSize: 14, 
-    fontWeight: "700" 
+    color: THEME.text_dim,
+    fontSize: 14,
+    fontWeight: "700",
   },
+  disabledAction: { opacity: 0.5 },
   warningCard: {
     backgroundColor: "#fff0f0",
     padding: 20,
@@ -403,12 +547,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: THEME.error,
   },
-  warningHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    marginBottom: 8,
-  },
+  warningHeader: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 8 },
   warningTitle: {
     fontFamily: THEME.fonts.title,
     fontSize: 16,
@@ -421,6 +560,5 @@ const styles = StyleSheet.create({
     color: THEME.error,
     lineHeight: 20,
     opacity: 0.8,
-  }
+  },
 });
-

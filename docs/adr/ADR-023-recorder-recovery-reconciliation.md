@@ -29,6 +29,7 @@ Recovery is a serialized reconciliation command, not a database read followed by
 | `recording` | Stopped or durable sequence gap | Commit `interrupted`, start and verify, then resume with a fresh segment. |
 | `interrupted` | Either | Ensure the task runs, then resume with a fresh segment; compensate to stopped on durable failure. |
 | `paused` | Running | Stop and verify; remain paused. |
+| No owner-matching active hike, pending ADR-024 review | Stopped | Return the exact completed local hike ID for finish navigation. |
 | No owner-matching active hike | Running | Stop the orphan task without exposing another owner's data. |
 
 If native restart fails after `interrupted` commits, retain and project the durable interrupted hike with degraded operational health. If task state is unknown or the authorities cannot be aligned, do not publish `recording`.

@@ -69,6 +69,7 @@ export type OutboxQueueRow = {
 };
 
 const ACTIVE_RECORDING_SESSION_KEY = "active_recording_session";
+const PENDING_COMPLETION_REVIEW_KEY_PREFIX = "pending_completion_review:";
 export const LOCAL_DRAFT_RETENTION_DAYS = 7;
 const PRUNABLE_LIFECYCLES: readonly HikeLifecycle[] = ["draft", "preparing", "start_failed", "discarded", "deleted"];
 
@@ -185,6 +186,17 @@ export type FinalizeRecordingFinishInput = RecordingFinishIntent & {
   recordedAt: string;
 };
 
+type PendingCompletionReview = {
+  hikeId: string;
+  ownerId: string;
+  completedAt: string;
+};
+
+export type CompletionReviewAcknowledgement =
+  | { status: "acknowledged" }
+  | { status: "already_absent" }
+  | { status: "superseded"; hikeId: string };
+
 type LocalHikeRow = {
   client_hike_id: string;
   server_hike_id: string | null;
@@ -280,6 +292,13 @@ export class MissingActiveHikeError extends Error {
   }
 }
 
+export class PendingCompletionReviewConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PendingCompletionReviewConflictError";
+  }
+}
+
 export class LifecycleTransitionConflictError extends Error {
   constructor(
     public readonly expected: HikeLifecycle,
@@ -340,7 +359,7 @@ export class RecordingRepository {
   async prepareRecordingStart(input: PrepareRecordingStartInput): Promise<PersistedObservedPoint> {
     let prepared: PersistedObservedPoint | null = null;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      if (input.hike.ownerId.trim().length === 0) {
+      if (!isValidLocalOwnerId(input.hike.ownerId)) {
         throw new ActiveRecordingOperationConflictError("A durable recording requires an authenticated owner.");
       }
       if (await this.getActiveSession(transaction)) {
@@ -560,6 +579,15 @@ export class RecordingRepository {
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const session = await this.requireActiveSession(transaction);
       const pending = requirePendingFinish(session, input);
+      const ownedHike = await transaction.getFirstAsync<Pick<LocalHikeRow, "owner_id">>(
+        "SELECT owner_id FROM hikes WHERE client_hike_id = ?",
+        session.hikeId
+      );
+      if (!ownedHike?.owner_id) {
+        throw new PendingCompletionReviewConflictError(
+          `Completed hike ${session.hikeId} has no authenticated owner.`
+        );
+      }
       const transition = await this.applySegmentTransition(
         transaction,
         session,
@@ -636,6 +664,18 @@ export class RecordingRepository {
         input.recordedAt,
         input.recordedAt
       );
+      const pendingReview: PendingCompletionReview = {
+        hikeId: session.hikeId,
+        ownerId: ownedHike.owner_id,
+        completedAt: input.occurredAt,
+      };
+      await transaction.runAsync(
+        `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        pendingCompletionReviewKey(ownedHike.owner_id),
+        JSON.stringify(pendingReview),
+        input.recordedAt
+      );
       const removedSession = await transaction.runAsync(
         "DELETE FROM local_database_metadata WHERE key = ?",
         ACTIVE_RECORDING_SESSION_KEY
@@ -697,6 +737,80 @@ export class RecordingRepository {
   /** Reads SQLite records through the canonical v1 DTO boundary used by UI. */
   async getHikeSnapshot(hikeId: string, asOf = new Date().toISOString()): Promise<LocalHikeSnapshot | null> {
     return readHikeSnapshot(this.database, hikeId, asOf);
+  }
+
+  /** Reads a UI snapshot only when the local record belongs to the authenticated owner. */
+  async getOwnedHikeSnapshot(
+    hikeId: string,
+    ownerId: string,
+    asOf = new Date().toISOString()
+  ): Promise<LocalHikeSnapshot | null> {
+    return readHikeSnapshot(this.database, hikeId, asOf, ownerId);
+  }
+
+  /** Returns the crash-safe finish destination for one authenticated owner. */
+  async getPendingCompletionReview(ownerId: string): Promise<string | null> {
+    let hikeId: string | null = null;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const row = await transaction.getFirstAsync<{ value: string }>(
+        "SELECT value FROM local_database_metadata WHERE key = ?",
+        pendingCompletionReviewKey(ownerId)
+      );
+      if (!row) return;
+
+      const pending = parsePendingCompletionReview(row.value);
+      if (pending.ownerId !== ownerId) {
+        throw new PendingCompletionReviewConflictError("Pending completion review owner does not match its scope.");
+      }
+      const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle" | "owner_id">>(
+        `SELECT lifecycle, owner_id FROM hikes
+         WHERE client_hike_id = ? AND owner_id = ?`,
+        pending.hikeId,
+        ownerId
+      );
+      if (!hike || hike.lifecycle !== "completed_local") {
+        throw new PendingCompletionReviewConflictError(
+          "Pending completion review does not reference an owned CompletedLocal hike."
+        );
+      }
+      hikeId = pending.hikeId;
+    });
+    return hikeId;
+  }
+
+  /** Acknowledges only the exact owner/hike pointer observed by the caller. */
+  async acknowledgePendingCompletionReview(
+    hikeId: string,
+    ownerId: string
+  ): Promise<CompletionReviewAcknowledgement> {
+    let result: CompletionReviewAcknowledgement = { status: "already_absent" };
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const key = pendingCompletionReviewKey(ownerId);
+      const row = await transaction.getFirstAsync<{ value: string }>(
+        "SELECT value FROM local_database_metadata WHERE key = ?",
+        key
+      );
+      if (!row) return;
+
+      const pending = parsePendingCompletionReview(row.value);
+      if (pending.ownerId !== ownerId) {
+        throw new PendingCompletionReviewConflictError("Pending completion review owner does not match its scope.");
+      }
+      if (pending.hikeId !== hikeId) {
+        result = { status: "superseded", hikeId: pending.hikeId };
+        return;
+      }
+      const removed = await transaction.runAsync(
+        "DELETE FROM local_database_metadata WHERE key = ? AND value = ?",
+        key,
+        row.value
+      );
+      if (removed.changes !== 1) {
+        throw new PendingCompletionReviewConflictError("Pending completion review changed during acknowledgement.");
+      }
+      result = { status: "acknowledged" };
+    });
+    return result;
   }
 
   /** Rebuilds the durable working checkpoint under the same writer lock used by callbacks. */
@@ -1255,13 +1369,16 @@ export class RecordingRepository {
 async function readHikeSnapshot(
   source: Pick<RecordingTransaction, "getFirstAsync" | "getAllAsync">,
   hikeId: string,
-  asOf: string
+  asOf: string,
+  ownerId?: string
 ): Promise<LocalHikeSnapshot | null> {
+  const ownerClause = ownerId === undefined ? "" : " AND owner_id = ?";
   const hike = await source.getFirstAsync<LocalHikeRow>(
     `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
       started_at, finished_at, latest_sequence, created_at, updated_at
-     FROM hikes WHERE client_hike_id = ?`,
-    hikeId
+     FROM hikes WHERE client_hike_id = ?${ownerClause}`,
+    hikeId,
+    ...(ownerId === undefined ? [] : [ownerId])
   );
   if (!hike) return null;
 
@@ -1474,6 +1591,46 @@ function updateSessionObservationState(
       speedMps: saved.speedMps,
     };
   }
+}
+
+function pendingCompletionReviewKey(ownerId: string): string {
+  if (!isValidLocalOwnerId(ownerId)) {
+    throw new PendingCompletionReviewConflictError("Pending completion review requires an owner.");
+  }
+  return `${PENDING_COMPLETION_REVIEW_KEY_PREFIX}${ownerId}`;
+}
+
+function isValidLocalOwnerId(ownerId: string): boolean {
+  return ownerId.trim().length > 0 && ownerId.trim() === ownerId && ownerId.length <= 512;
+}
+
+function parsePendingCompletionReview(value: string): PendingCompletionReview {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value) as unknown;
+  } catch (error) {
+    throw new PendingCompletionReviewConflictError(
+      `Pending completion review is not valid JSON: ${String(error)}`
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new PendingCompletionReviewConflictError("Pending completion review has an invalid runtime shape.");
+  }
+  const pending = parsed as Partial<PendingCompletionReview>;
+  const valid = typeof pending.hikeId === "string"
+    && pending.hikeId.trim().length > 0
+    && pending.hikeId.trim() === pending.hikeId
+    && pending.hikeId.length <= 128
+    && typeof pending.ownerId === "string"
+    && pending.ownerId.trim().length > 0
+    && pending.ownerId.trim() === pending.ownerId
+    && pending.ownerId.length <= 512
+    && typeof pending.completedAt === "string"
+    && Number.isFinite(Date.parse(pending.completedAt));
+  if (!valid) {
+    throw new PendingCompletionReviewConflictError("Pending completion review has an invalid runtime shape.");
+  }
+  return pending as PendingCompletionReview;
 }
 
 async function writeActiveSession(
