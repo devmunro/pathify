@@ -64,6 +64,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [operational, setOperational] = useState<RecordingOperationalState>(initialState.operational);
   const [recordingSnapshot, setRecordingSnapshot] = useState<LocalHikeSnapshot | null>(null);
   const [isLocked, setIsLocked] = useState(false);
+  const [projectionNow, setProjectionNow] = useState(Date.now());
   const activeHikeId = useRef<string | null>(null);
 
   const updateOperationalState = useCallback((update: Partial<RecordingOperationalState>) => {
@@ -92,9 +93,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isRecording = ACTIVE_LIFECYCLES.includes(recordingState.lifecycle);
   const isPaused = recordingState.lifecycle === "paused";
   const currentDistance = metrics?.distance_m ?? 0;
-  const elapsedTime = metrics?.elapsed_time_s ?? 0;
   const totalElevationGain = metrics?.elevation_gain_m ?? 0;
   const startTime = recordingSnapshot ? Date.parse(recordingSnapshot.hike.start_time) : null;
+  const elapsedTime = isRecording && startTime !== null
+    ? Math.max(metrics?.elapsed_time_s ?? 0, Math.floor((projectionNow - startTime) / 1000))
+    : (metrics?.elapsed_time_s ?? 0);
   const lastUpdateTime = latestPoint ? Date.parse(latestPoint.received_at) : (startTime ?? 0);
   const gpsTelemetry = {
     horizontalAccuracyM: latestPoint?.horizontal_accuracy_m ?? null,
@@ -121,6 +124,13 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     return () => subscription.remove();
   }, [refreshConnectivity]);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    setProjectionNow(Date.now());
+    const interval = setInterval(() => setProjectionNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [isRecording]);
 
   useEffect(() => {
     let cancelled = false;

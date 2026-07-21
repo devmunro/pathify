@@ -20,6 +20,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
   public eventRows: Record<string, unknown>[] = [];
   public draftRows: Record<string, unknown>[] = [];
   public lifecycleRow: Record<string, unknown> | null = { lifecycle: "recording" };
+  public summaryRow: Record<string, unknown> | null = null;
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
@@ -32,6 +33,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
   async getFirstAsync<T>(sql: string): Promise<T | null> {
     if (sql.includes("SELECT value")) return this.session ? ({ value: this.session } as T) : null;
     if (sql.includes("SELECT lifecycle")) return this.lifecycleRow as T | null;
+    if (sql.includes("FROM hike_summaries")) return this.summaryRow as T | null;
     if (sql.includes("FROM hikes")) return this.hikeRow as T | null;
     return { count: this.outboxCount } as T;
   }
@@ -161,7 +163,52 @@ describe("PATH-014 recorder schema", () => {
     const pointOutboxWrites = database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"));
     expect(pointOutboxWrites[0].params).toContain(createLocalPointId("hike-1", "session-1", 4));
     expect(database.statements.at(-1)?.sql).toContain("UPDATE local_database_metadata");
-    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });
+    expect(database.statements.some(({ sql }) => sql.includes("UPDATE hike_summaries"))).toBe(true);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({
+      nextSequence: 6,
+      metricProcessorVersion: "local-metrics-v2",
+      metricAccumulator: { pointCount: 1 },
+    });
+  });
+
+  it("advances the compact metric checkpoint cumulatively across callback batches", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-metrics", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    await repository.persistActiveLocationBatch([{
+      latitude: 0,
+      longitude: 0,
+      altitudeM: 100,
+      observedAt: "2026-07-12T09:00:00.000Z",
+      receivedAt: "2026-07-12T09:00:00.100Z",
+      horizontalAccuracyM: 3,
+      verticalAccuracyM: 5,
+      speedMps: 1.9,
+      headingDegrees: 90,
+    }]);
+    await repository.persistActiveLocationBatch([{
+      latitude: 0,
+      longitude: 0.001,
+      altitudeM: 104,
+      observedAt: "2026-07-12T09:01:00.000Z",
+      receivedAt: "2026-07-12T09:01:00.100Z",
+      horizontalAccuracyM: 3,
+      verticalAccuracyM: 5,
+      speedMps: 1.9,
+      headingDegrees: 90,
+    }]);
+
+    const session = JSON.parse(database.session ?? "{}") as {
+      metricAccumulator?: { distanceM: number; elevationGainM: number; pointCount: number };
+    };
+    expect(session.metricAccumulator).toMatchObject({ elevationGainM: 4, pointCount: 2 });
+    expect(session.metricAccumulator?.distanceM).toBeCloseTo(111.195, 2);
+    const summaryWrites = database.statements.filter(({ sql }) => sql.includes("UPDATE hike_summaries SET"));
+    expect(summaryWrites.at(-1)?.params[0]).toBeCloseTo(111.195, 2);
   });
 
   it("retains rejected duplicate and speed-spike observations with their validation outcome", async () => {
@@ -342,6 +389,70 @@ describe("PATH-014 recorder schema", () => {
     expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(111.195, 2);
     expect(snapshot?.points[0]).toMatchObject({ schema_version: 1, lat: 0, lng: 0, accepted: true });
     expect(snapshot?.points[0].id).toBe(createLocalPointId("hike-1", "session-1", 0));
+  });
+
+  it("projects active and paused duration at an injected clock while completed time stays terminal", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-clock", server_hike_id: null, owner_id: null, route_id: null, lifecycle: "recording",
+      title: "Clock", notes: null, started_at: "2026-07-12T09:00:00.000Z", finished_at: null,
+      latest_sequence: -1, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:02:00.000Z",
+    };
+    database.eventRows = [{ event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" }];
+    const repository = new RecordingRepository(database);
+
+    const active = await repository.getHikeSnapshot("hike-clock", "2026-07-12T09:10:00.000Z");
+    expect(active?.hike.metrics).toMatchObject({ elapsed_time_s: 600, moving_time_s: 600, paused_time_s: 0 });
+
+    database.hikeRow.lifecycle = "paused";
+    database.eventRows.push({ event_type: "paused", occurred_at: "2026-07-12T09:02:00.000Z" });
+    const paused = await repository.getHikeSnapshot("hike-clock", "2026-07-12T09:10:00.000Z");
+    expect(paused?.hike.metrics).toMatchObject({ elapsed_time_s: 600, moving_time_s: 120, paused_time_s: 480 });
+
+    database.hikeRow.lifecycle = "completed_local";
+    database.hikeRow.finished_at = "2026-07-12T09:05:00.000Z";
+    database.eventRows.push({ event_type: "resumed", occurred_at: "2026-07-12T09:03:00.000Z" });
+    database.eventRows.push({ event_type: "completed", occurred_at: "2026-07-12T09:05:00.000Z" });
+    const completed = await repository.getHikeSnapshot("hike-clock", "2026-07-12T10:00:00.000Z");
+    expect(completed?.hike.metrics).toMatchObject({ elapsed_time_s: 300, moving_time_s: 240, paused_time_s: 60 });
+  });
+
+  it("uses a current durable metric checkpoint instead of recalculating the route", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-summary", server_hike_id: null, owner_id: null, route_id: null, lifecycle: "completed_local",
+      title: "Summary", notes: null, started_at: "2026-07-12T09:00:00.000Z", finished_at: "2026-07-12T09:01:00.000Z",
+      latest_sequence: 0, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:01:00.000Z",
+    };
+    database.pointRows = [
+      { id: 1, hike_id: "hike-summary", device_session_id: "session-1", sequence: 0, segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100, observed_at: "2026-07-12T09:00:00.000Z", received_at: "2026-07-12T09:00:00.100Z", horizontal_accuracy_m: 4, vertical_accuracy_m: 8, speed_m_s: 1, heading_degrees: 90, accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2" },
+    ];
+    database.eventRows = [
+      { event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      { event_type: "completed", occurred_at: "2026-07-12T09:01:00.000Z" },
+    ];
+    database.summaryRow = {
+      distance_m: 42, elapsed_time_s: 60, moving_time_s: 60, paused_time_s: 0,
+      elevation_gain_m: 7, elevation_loss_m: 2, highest_altitude_m: 107, lowest_altitude_m: 100,
+      point_count: 1, metric_state: "provisional",
+      metric_version_json: JSON.stringify({
+        distance_algorithm: "haversine-segments-v2",
+        elevation_algorithm: "noise-gate-vertical-accuracy-v2",
+        moving_time_algorithm: "segment-events-v1",
+        point_sequence: 0,
+      }),
+      updated_at: "2026-07-12T09:01:00.000Z",
+    };
+
+    const snapshot = await new RecordingRepository(database).getHikeSnapshot("hike-summary");
+
+    expect(snapshot?.hike.metrics).toMatchObject({
+      distance_m: 42,
+      elevation_gain_m: 7,
+      elevation_loss_m: 2,
+      point_count: 1,
+    });
+    expect(snapshot?.hike.metrics.version.elevation_source).toBe("device");
   });
 
   it("round-trips unknown altitude separately from sea-level altitude and all nullable telemetry", async () => {

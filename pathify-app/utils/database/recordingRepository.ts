@@ -5,10 +5,15 @@ import {
   type PointValidationResult,
 } from "@/utils/recording/pointValidation";
 import {
+  accumulateMetricPoint,
   calculateCumulativeMetrics,
+  calculateDurationMetrics,
   DISTANCE_ALGORITHM_VERSION,
   ELEVATION_ALGORITHM_VERSION,
+  initialMetricAccumulator,
+  METRIC_PROCESSOR_VERSION,
   MOVING_TIME_ALGORITHM_VERSION,
+  type MetricAccumulator,
   type MetricEvent,
   type MetricPoint,
 } from "@/utils/recording/metrics";
@@ -76,6 +81,8 @@ export type ActiveRecordingSession = {
   lastObservedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">;
   lastAcceptedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">
     & { speedMps?: number | null };
+  metricProcessorVersion?: string;
+  metricAccumulator?: MetricAccumulator;
 };
 
 export type ObservedPointInput = {
@@ -151,6 +158,21 @@ type LocalPointRow = {
 type LocalSegmentEventRow = Pick<MetricEvent, "eventType" | "occurredAt"> & {
   event_type: MetricEvent["eventType"];
   occurred_at: string;
+};
+
+type LocalSummaryRow = {
+  distance_m: number;
+  elapsed_time_s: number;
+  moving_time_s: number;
+  paused_time_s: number;
+  elevation_gain_m: number;
+  elevation_loss_m: number;
+  highest_altitude_m: number | null;
+  lowest_altitude_m: number | null;
+  point_count: number;
+  metric_state: "provisional" | "canonical";
+  metric_version_json: string | null;
+  updated_at: string;
 };
 
 export type LocalHikeSnapshot = {
@@ -232,7 +254,7 @@ export class RecordingRepository {
   }
 
   /** Reads SQLite records through the canonical v1 DTO boundary used by UI. */
-  async getHikeSnapshot(hikeId: string): Promise<LocalHikeSnapshot | null> {
+  async getHikeSnapshot(hikeId: string, asOf = new Date().toISOString()): Promise<LocalHikeSnapshot | null> {
     const hike = await this.database.getFirstAsync<LocalHikeRow>(
       `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
         started_at, finished_at, latest_sequence, created_at, updated_at
@@ -241,7 +263,7 @@ export class RecordingRepository {
     );
     if (!hike) return null;
 
-    const [pointRows, eventRows] = await Promise.all([
+    const [pointRows, eventRows, summaryRow] = await Promise.all([
       this.database.getAllAsync<LocalPointRow>(
         `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
           observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
@@ -253,14 +275,30 @@ export class RecordingRepository {
         "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
         hikeId
       ),
+      this.database.getFirstAsync<LocalSummaryRow>(
+        `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
+          elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
+          metric_version_json, updated_at
+         FROM hike_summaries WHERE hike_id = ?`,
+        hikeId
+      ),
     ]);
     const points = pointRows.map(toPointDto);
-    const metrics = calculateCumulativeMetrics(
-      points.map(toMetricPoint),
-      eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at })),
-      hike.finished_at ?? undefined
-    );
+    const metricEvents = eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at }));
+    const duration = calculateDurationMetrics(metricEvents, hike.finished_at ?? asOf);
+    const acceptedPointCount = points.filter((point) => point.accepted === true).length;
     const lastAcceptedPoint = points.filter((point) => point.accepted).at(-1);
+    const useCheckpoint = summaryRow !== null
+      && summaryRow.point_count === acceptedPointCount
+      && summaryUsesCurrentAlgorithms(summaryRow.metric_version_json, lastAcceptedPoint?.sequence ?? null);
+    const calculatedMetrics = useCheckpoint
+      ? null
+      : calculateCumulativeMetrics(points.map(toMetricPoint), metricEvents, hike.finished_at ?? asOf);
+    const distanceM = useCheckpoint ? summaryRow.distance_m : (calculatedMetrics?.distanceM ?? 0);
+    const elevationGainM = useCheckpoint ? summaryRow.elevation_gain_m : (calculatedMetrics?.elevationGainM ?? 0);
+    const elevationLossM = useCheckpoint ? summaryRow.elevation_loss_m : (calculatedMetrics?.elevationLossM ?? 0);
+    const highestAltitudeM = useCheckpoint ? summaryRow.highest_altitude_m : (calculatedMetrics?.highestAltitudeM ?? null);
+    const lowestAltitudeM = useCheckpoint ? summaryRow.lowest_altitude_m : (calculatedMetrics?.lowestAltitudeM ?? null);
 
     return {
       hike: {
@@ -277,23 +315,23 @@ export class RecordingRepository {
         end_time: hike.finished_at,
         metrics: {
           schema_version: 1,
-          state: "provisional",
-          distance_m: metrics.distanceM,
-          elapsed_time_s: metrics.elapsedTimeS,
-          moving_time_s: metrics.movingTimeS,
-          paused_time_s: metrics.pausedTimeS,
-          elevation_gain_m: metrics.elevationGainM,
-          elevation_loss_m: metrics.elevationLossM,
-          highest_altitude_m: metrics.highestAltitudeM,
-          lowest_altitude_m: metrics.lowestAltitudeM,
-          point_count: metrics.pointCount,
+          state: summaryRow?.metric_state ?? "provisional",
+          distance_m: distanceM,
+          elapsed_time_s: duration.elapsedTimeS,
+          moving_time_s: duration.movingTimeS,
+          paused_time_s: duration.pausedTimeS,
+          elevation_gain_m: elevationGainM,
+          elevation_loss_m: elevationLossM,
+          highest_altitude_m: highestAltitudeM,
+          lowest_altitude_m: lowestAltitudeM,
+          point_count: acceptedPointCount,
           version: {
             distance_algorithm: DISTANCE_ALGORITHM_VERSION,
             elevation_algorithm: ELEVATION_ALGORITHM_VERSION,
-            elevation_source: "fused",
+            elevation_source: "device",
             moving_time_algorithm: MOVING_TIME_ALGORITHM_VERSION,
             simplification_algorithm: "none-v1",
-            calculated_at: hike.updated_at,
+            calculated_at: asOf,
             point_sequence: lastAcceptedPoint?.sequence ?? null,
           },
         },
@@ -405,11 +443,15 @@ export class RecordingRepository {
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const session = await this.getActiveSession(transaction);
       if (!session) throw new MissingActiveRecordingSessionError();
-      const hike = await transaction.getFirstAsync<{ lifecycle: HikeLifecycle }>(
+      const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
         "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
         session.hikeId
       );
       if (!hike) throw new MissingActiveHikeError(session.hikeId);
+      let metricAccumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
+        && session.metricAccumulator
+        ? session.metricAccumulator
+        : await rebuildMetricAccumulator(transaction, session.hikeId);
 
       for (const point of points) {
         const sequence = session.nextSequence++;
@@ -427,6 +469,7 @@ export class RecordingRepository {
           rejectionReason: validation.rejectionReason,
           processingVersion: validation.processingVersion,
         };
+        metricAccumulator = accumulateMetricPoint(metricAccumulator, toMetricPointFromPersisted(saved));
         await transaction.runAsync(
           `INSERT INTO observed_points (
             hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
@@ -489,6 +532,35 @@ export class RecordingRepository {
 
       const last = persisted.at(-1);
       if (!last) return;
+      session.metricProcessorVersion = METRIC_PROCESSOR_VERSION;
+      session.metricAccumulator = metricAccumulator;
+      const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
+        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+        last.hikeId
+      );
+      const duration = calculateDurationMetrics(
+        eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at })),
+        last.receivedAt
+      );
+      await transaction.runAsync(
+        `UPDATE hike_summaries SET
+          distance_m = ?, elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?,
+          elevation_gain_m = ?, elevation_loss_m = ?, highest_altitude_m = ?, lowest_altitude_m = ?,
+          point_count = ?, metric_state = 'provisional', metric_version_json = ?, updated_at = ?
+         WHERE hike_id = ?`,
+        metricAccumulator.distanceM,
+        duration.elapsedTimeS,
+        duration.movingTimeS,
+        duration.pausedTimeS,
+        metricAccumulator.elevationGainM,
+        metricAccumulator.elevationLossM,
+        metricAccumulator.highestAltitudeM,
+        metricAccumulator.lowestAltitudeM,
+        metricAccumulator.pointCount,
+        JSON.stringify(metricVersion(last.receivedAt, metricAccumulator.lastAcceptedSequence)),
+        last.receivedAt,
+        last.hikeId
+      );
       await transaction.runAsync(
         "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
         last.sequence,
@@ -548,6 +620,24 @@ export class RecordingRepository {
         JSON.stringify({ ...event, hikeId: session.hikeId, segmentId }),
         event.recordedAt,
         event.recordedAt
+      );
+      const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
+        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+        session.hikeId
+      );
+      const duration = calculateDurationMetrics(
+        eventRows.map((row) => ({ eventType: row.event_type, occurredAt: row.occurred_at })),
+        event.occurredAt
+      );
+      await transaction.runAsync(
+        `UPDATE hike_summaries
+         SET elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?, updated_at = ?
+         WHERE hike_id = ?`,
+        duration.elapsedTimeS,
+        duration.movingTimeS,
+        duration.pausedTimeS,
+        event.recordedAt,
+        session.hikeId
       );
 
       if (event.nextSegmentId) {
@@ -623,6 +713,63 @@ function validationForDeliveredPoint(
   return validateObservedPoint(point, session);
 }
 
+function metricVersion(calculatedAt: string, pointSequence: number | null) {
+  return {
+    distance_algorithm: DISTANCE_ALGORITHM_VERSION,
+    elevation_algorithm: ELEVATION_ALGORITHM_VERSION,
+    elevation_source: "device",
+    moving_time_algorithm: MOVING_TIME_ALGORITHM_VERSION,
+    simplification_algorithm: "none-v1",
+    calculated_at: calculatedAt,
+    point_sequence: pointSequence,
+  };
+}
+
+function summaryUsesCurrentAlgorithms(
+  serializedVersion: string | null,
+  pointSequence: number | null
+): boolean {
+  if (!serializedVersion) return false;
+  try {
+    const version = JSON.parse(serializedVersion) as Record<string, unknown>;
+    return version.distance_algorithm === DISTANCE_ALGORITHM_VERSION
+      && version.elevation_algorithm === ELEVATION_ALGORITHM_VERSION
+      && version.moving_time_algorithm === MOVING_TIME_ALGORITHM_VERSION
+      && version.point_sequence === pointSequence;
+  } catch {
+    return false;
+  }
+}
+
+async function rebuildMetricAccumulator(
+  transaction: Pick<RecordingTransaction, "getAllAsync">,
+  hikeId: string
+): Promise<MetricAccumulator> {
+  const rows = await transaction.getAllAsync<LocalPointRow>(
+    `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
+      observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
+      accepted, rejection_reason, processing_version
+     FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+    hikeId
+  );
+  return rows
+    .map(toPointDto)
+    .map(toMetricPoint)
+    .reduce(accumulateMetricPoint, initialMetricAccumulator());
+}
+
+function toMetricPointFromPersisted(point: PersistedObservedPoint): MetricPoint {
+  return {
+    sequence: point.sequence,
+    segmentId: point.segmentId,
+    latitude: point.latitude,
+    longitude: point.longitude,
+    altitudeM: point.altitudeM,
+    verticalAccuracyM: point.verticalAccuracyM,
+    accepted: point.accepted,
+  };
+}
+
 function toPointDto(row: LocalPointRow): PointDTO {
   return {
     schema_version: 1,
@@ -653,6 +800,7 @@ function toMetricPoint(point: PointDTO): MetricPoint {
     latitude: point.lat,
     longitude: point.lng,
     altitudeM: point.altitude,
+    verticalAccuracyM: point.vertical_accuracy_m,
     accepted: point.accepted === true,
   };
 }

@@ -100,7 +100,7 @@ export default function MapScreen() {
   );
   const boundMetrics = recordingHike?.metrics;
   const boundDistanceM = boundMetrics?.distance_m ?? currentDistance;
-  const boundElapsedTimeS = boundMetrics?.elapsed_time_s ?? elapsedTime;
+  const boundElapsedTimeS = elapsedTime;
   const boundElevationGainM = boundMetrics?.elevation_gain_m ?? recordingElevationGain;
 
   const {

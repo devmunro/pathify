@@ -1,9 +1,11 @@
 import { haversineDistanceMeters } from "./pointValidation";
 
-export const DISTANCE_ALGORITHM_VERSION = "haversine-v1";
-export const ELEVATION_ALGORITHM_VERSION = "noise-gate-v1";
+export const DISTANCE_ALGORITHM_VERSION = "haversine-segments-v2";
+export const ELEVATION_ALGORITHM_VERSION = "noise-gate-vertical-accuracy-v2";
 export const MOVING_TIME_ALGORITHM_VERSION = "segment-events-v1";
+export const METRIC_PROCESSOR_VERSION = "local-metrics-v2";
 export const ELEVATION_JITTER_THRESHOLD_M = 3;
+export const MAX_ELEVATION_VERTICAL_ACCURACY_M = 50;
 
 export type MetricPoint = {
   sequence: number;
@@ -11,6 +13,7 @@ export type MetricPoint = {
   latitude: number;
   longitude: number;
   altitudeM: number | null;
+  verticalAccuracyM?: number | null;
   accepted: boolean;
 };
 
@@ -34,66 +37,119 @@ export type CumulativeMetrics = DurationMetrics & {
   pointCount: number;
 };
 
-function acceptedOrderedPoints(points: readonly MetricPoint[]): MetricPoint[] {
-  return points.filter((point) => point.accepted).slice().sort((left, right) => left.sequence - right.sequence);
+export type MetricAccumulator = Omit<CumulativeMetrics, keyof DurationMetrics> & {
+  lastAcceptedSequence: number | null;
+  lastDistancePoint: Pick<MetricPoint, "segmentId" | "latitude" | "longitude"> | null;
+  elevationSegmentId: string | null;
+  elevationBaselineM: number | null;
+  elevationCandidateHighM: number | null;
+  elevationCandidateLowM: number | null;
+};
+
+export function initialMetricAccumulator(): MetricAccumulator {
+  return {
+    distanceM: 0,
+    elevationGainM: 0,
+    elevationLossM: 0,
+    highestAltitudeM: null,
+    lowestAltitudeM: null,
+    pointCount: 0,
+    lastAcceptedSequence: null,
+    lastDistancePoint: null,
+    elevationSegmentId: null,
+    elevationBaselineM: null,
+    elevationCandidateHighM: null,
+    elevationCandidateLowM: null,
+  };
+}
+
+/** Advances the compact processor state by one accepted/rejected observation. */
+export function accumulateMetricPoint(
+  current: MetricAccumulator,
+  point: MetricPoint
+): MetricAccumulator {
+  if (!point.accepted) return current;
+
+  const next: MetricAccumulator = {
+    ...current,
+    pointCount: current.pointCount + 1,
+    lastAcceptedSequence: point.sequence,
+  };
+  if (current.lastDistancePoint?.segmentId === point.segmentId) {
+    next.distanceM += haversineDistanceMeters(current.lastDistancePoint, point);
+  }
+  next.lastDistancePoint = {
+    segmentId: point.segmentId,
+    latitude: point.latitude,
+    longitude: point.longitude,
+  };
+
+  const altitudeUsable = point.altitudeM !== null
+    && Number.isFinite(point.altitudeM)
+    && (point.verticalAccuracyM === null
+      || point.verticalAccuracyM === undefined
+      || point.verticalAccuracyM <= MAX_ELEVATION_VERTICAL_ACCURACY_M);
+  if (!altitudeUsable || point.altitudeM === null) return next;
+
+  const altitudeM = point.altitudeM;
+  next.highestAltitudeM = current.highestAltitudeM === null
+    ? altitudeM
+    : Math.max(current.highestAltitudeM, altitudeM);
+  next.lowestAltitudeM = current.lowestAltitudeM === null
+    ? altitudeM
+    : Math.min(current.lowestAltitudeM, altitudeM);
+
+  if (current.elevationSegmentId !== point.segmentId || current.elevationBaselineM === null) {
+    next.elevationSegmentId = point.segmentId;
+    next.elevationBaselineM = altitudeM;
+    next.elevationCandidateHighM = altitudeM;
+    next.elevationCandidateLowM = altitudeM;
+    return next;
+  }
+
+  const candidateHighM = Math.max(current.elevationCandidateHighM ?? altitudeM, altitudeM);
+  const candidateLowM = Math.min(current.elevationCandidateLowM ?? altitudeM, altitudeM);
+  next.elevationCandidateHighM = candidateHighM;
+  next.elevationCandidateLowM = candidateLowM;
+
+  if (candidateHighM - current.elevationBaselineM >= ELEVATION_JITTER_THRESHOLD_M) {
+    next.elevationGainM += candidateHighM - current.elevationBaselineM;
+    next.elevationBaselineM = candidateHighM;
+    next.elevationCandidateLowM = candidateHighM;
+  } else if (current.elevationBaselineM - candidateLowM >= ELEVATION_JITTER_THRESHOLD_M) {
+    next.elevationLossM += current.elevationBaselineM - candidateLowM;
+    next.elevationBaselineM = candidateLowM;
+    next.elevationCandidateHighM = candidateLowM;
+  }
+
+  return next;
+}
+
+function accumulated(points: readonly MetricPoint[]): MetricAccumulator {
+  return points
+    .slice()
+    .sort((left, right) => left.sequence - right.sequence)
+    .reduce(accumulateMetricPoint, initialMetricAccumulator());
 }
 
 export function calculateCumulativeDistanceM(points: readonly MetricPoint[]): number {
-  const ordered = acceptedOrderedPoints(points);
-  let distanceM = 0;
-  for (let index = 1; index < ordered.length; index += 1) {
-    const previous = ordered[index - 1];
-    const current = ordered[index];
-    if (previous.segmentId === current.segmentId) {
-      distanceM += haversineDistanceMeters(previous, current);
-    }
-  }
-  return distanceM;
+  return accumulated(points).distanceM;
 }
 
 /**
- * Counts only elevation movements outside a three-metre noise band. A new
- * segment starts a new baseline, so altitude changes while paused are never
- * translated into hiking ascent/descent.
+ * Applies a three-metre noise gate only to device altitude with usable
+ * vertical accuracy. Segment changes reset the elevation baseline.
  */
-export function calculateSmoothedElevation(points: readonly MetricPoint[]): Pick<CumulativeMetrics, "elevationGainM" | "elevationLossM" | "highestAltitudeM" | "lowestAltitudeM"> {
-  const ordered = acceptedOrderedPoints(points);
-  let gain = 0;
-  let loss = 0;
-  let highest: number | null = null;
-  let lowest: number | null = null;
-  let segmentId: string | null = null;
-  let baseline: number | null = null;
-  let candidateHigh: number | null = null;
-  let candidateLow: number | null = null;
-
-  for (const point of ordered) {
-    if (point.altitudeM === null || !Number.isFinite(point.altitudeM)) continue;
-    highest = highest === null ? point.altitudeM : Math.max(highest, point.altitudeM);
-    lowest = lowest === null ? point.altitudeM : Math.min(lowest, point.altitudeM);
-
-    if (segmentId !== point.segmentId || baseline === null) {
-      segmentId = point.segmentId;
-      baseline = point.altitudeM;
-      candidateHigh = point.altitudeM;
-      candidateLow = point.altitudeM;
-      continue;
-    }
-
-    candidateHigh = Math.max(candidateHigh ?? point.altitudeM, point.altitudeM);
-    candidateLow = Math.min(candidateLow ?? point.altitudeM, point.altitudeM);
-    if (candidateHigh - baseline >= ELEVATION_JITTER_THRESHOLD_M) {
-      gain += candidateHigh - baseline;
-      baseline = candidateHigh;
-      candidateLow = baseline;
-    } else if (baseline - candidateLow >= ELEVATION_JITTER_THRESHOLD_M) {
-      loss += baseline - candidateLow;
-      baseline = candidateLow;
-      candidateHigh = baseline;
-    }
-  }
-
-  return { elevationGainM: gain, elevationLossM: loss, highestAltitudeM: highest, lowestAltitudeM: lowest };
+export function calculateSmoothedElevation(
+  points: readonly MetricPoint[]
+): Pick<CumulativeMetrics, "elevationGainM" | "elevationLossM" | "highestAltitudeM" | "lowestAltitudeM"> {
+  const result = accumulated(points);
+  return {
+    elevationGainM: result.elevationGainM,
+    elevationLossM: result.elevationLossM,
+    highestAltitudeM: result.highestAltitudeM,
+    lowestAltitudeM: result.lowestAltitudeM,
+  };
 }
 
 export function calculateDurationMetrics(events: readonly MetricEvent[], endAt?: string): DurationMetrics {
@@ -102,14 +158,20 @@ export function calculateDurationMetrics(events: readonly MetricEvent[], endAt?:
   if (!startedAt) return { elapsedTimeS: 0, movingTimeS: 0, pausedTimeS: 0 };
 
   const startMs = Date.parse(startedAt);
-  const terminal = ordered.filter((event) => event.eventType === "completed" || event.eventType === "interrupted").at(-1);
-  const endMs = Date.parse(terminal?.occurredAt ?? endAt ?? startedAt);
+  const completed = ordered.filter((event) => event.eventType === "completed").at(-1);
+  const endMs = Date.parse(completed?.occurredAt ?? endAt ?? startedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return { elapsedTimeS: 0, movingTimeS: 0, pausedTimeS: 0 };
+  }
+
   let pausedAtMs: number | null = null;
   let pausedTimeMs = 0;
-
   for (const event of ordered) {
     const atMs = Date.parse(event.occurredAt);
-    if (event.eventType === "paused" && pausedAtMs === null) pausedAtMs = atMs;
+    if (!Number.isFinite(atMs)) continue;
+    if ((event.eventType === "paused" || event.eventType === "interrupted") && pausedAtMs === null) {
+      pausedAtMs = atMs;
+    }
     if (event.eventType === "resumed" && pausedAtMs !== null) {
       pausedTimeMs += Math.max(0, atMs - pausedAtMs);
       pausedAtMs = null;
@@ -122,11 +184,19 @@ export function calculateDurationMetrics(events: readonly MetricEvent[], endAt?:
   return { elapsedTimeS, pausedTimeS, movingTimeS: elapsedTimeS - pausedTimeS };
 }
 
-export function calculateCumulativeMetrics(points: readonly MetricPoint[], events: readonly MetricEvent[], endAt?: string): CumulativeMetrics {
+export function calculateCumulativeMetrics(
+  points: readonly MetricPoint[],
+  events: readonly MetricEvent[],
+  endAt?: string
+): CumulativeMetrics {
+  const result = accumulated(points);
   return {
-    distanceM: calculateCumulativeDistanceM(points),
-    ...calculateSmoothedElevation(points),
+    distanceM: result.distanceM,
+    elevationGainM: result.elevationGainM,
+    elevationLossM: result.elevationLossM,
+    highestAltitudeM: result.highestAltitudeM,
+    lowestAltitudeM: result.lowestAltitudeM,
+    pointCount: result.pointCount,
     ...calculateDurationMetrics(events, endAt),
-    pointCount: points.filter((point) => point.accepted).length,
   };
 }

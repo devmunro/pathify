@@ -28,3 +28,13 @@ Every delivered observation is retained. Validation controls only whether a poin
 - callbacks received outside the durable `recording` lifecycle are retained as `inactive_lifecycle`.
 
 Threshold changes require a new processing version and new golden fixtures. Never reinterpret historical rows silently.
+
+## Provisional metric tolerances
+
+`haversine-segments-v2`, `noise-gate-vertical-accuracy-v2`, and `segment-events-v1` are checkpointed in `hike_summaries` with their versions. CI golden fixtures require:
+
+- cumulative distance within 0.1 metres or 0.1%, whichever is larger;
+- elapsed, paused, and moving time exact to the recorded whole second;
+- elevation gain/loss within 0.1 metres for deterministic altitude fixtures;
+- altitude whose vertical accuracy exceeds 50 metres does not affect elevation extrema or gain/loss;
+- segment, pause, gap, and interruption boundaries never contribute a bridging distance or altitude delta.
