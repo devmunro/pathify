@@ -382,7 +382,7 @@ export const api = {
     /**
      * Update an existing hike's metadata or path.
      */
-    update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[]; is_live?: boolean }): Promise<HikeSummary | QueuedMutationResult> => {
+    update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[] }): Promise<HikeSummary | QueuedMutationResult> => {
       logger.debug("Updating hike", { hikeId });
       return api.put<HikeSummary>(`/hike/hikes/${hikeId}`, updateData);
     },
@@ -463,7 +463,6 @@ export const api = {
         planned_route?: RoutePoint[];
         distance_km?: number;
         elevation_gain_m?: number;
-        is_live?: boolean;
       }
     ): Promise<{ status: string }> => {
       logger.debug("Updating live share session", { shareId });

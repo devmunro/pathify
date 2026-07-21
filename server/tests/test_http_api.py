@@ -55,3 +55,16 @@ class HttpApiTests(unittest.TestCase):
 
         response = client.get("/editor/nearby", params={"lat": 91, "lng": 0})
         self.assertEqual(response.status_code, 422)
+
+    def test_legacy_hike_share_routes_are_deleted(self):
+        client = TestClient(app)
+
+        enable_response = client.post("/hike/hikes/68da8ca9de8c84d77af2e156/share")
+        lookup_response = client.get("/hike/share/legacy-share")
+
+        paths = app.openapi()["paths"]
+
+        self.assertEqual(enable_response.status_code, 404)
+        self.assertEqual(lookup_response.status_code, 404)
+        self.assertNotIn("/hike/hikes/{hike_id}/share", paths)
+        self.assertNotIn("/hike/share/{share_id}", paths)

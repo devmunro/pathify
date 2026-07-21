@@ -83,11 +83,10 @@ async def update_hike(hike_id: str, hike: HikeUpdate, current_user=Depends(get_c
         if result.matched_count == 0:
             raise HTTPException(status_code=404, detail="Hike not found")
 
-        if hike.path or (hike.is_live is not None):
+        if hike.path:
             hike_doc = await db.hikes.find_one({"_id": hike_object_id})
-            update_fields = rebuild_hike_metrics(hike_doc) if hike.path else {}
-            if update_fields:
-                await db.hikes.update_one({"_id": hike_object_id}, {"$set": update_fields})
+            update_fields = rebuild_hike_metrics(hike_doc)
+            await db.hikes.update_one({"_id": hike_object_id}, {"$set": update_fields})
 
         return {"status": "updated"}
     except HTTPException:

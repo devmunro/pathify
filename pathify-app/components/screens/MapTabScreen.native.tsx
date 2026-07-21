@@ -460,7 +460,6 @@ export default function MapScreen() {
         planned_route: toRoutePoints(snapshot.plannedRoute),
         distance_km: snapshot.distanceKm,
         elevation_gain_m: snapshot.elevationGainM,
-        is_live: true,
       }).catch((error) => {
         logger.warn("Failed to update live sharing snapshot", error);
       });

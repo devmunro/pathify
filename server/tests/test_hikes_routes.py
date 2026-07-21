@@ -227,9 +227,22 @@ class HikeRoutesTests(unittest.TestCase):
         hike_id = created.id
 
         fetched = self.run_async(get_hike(hike_id, self.user))
+        stored = self.fake_db.hikes.docs[hike_id]
 
         self.assertEqual(fetched.title, "Morning Loop")
         self.assertEqual(fetched.terrain_tags, ["forest"])
+        self.assertNotIn("is_live", stored)
+        self.assertNotIn("share_id", stored)
+        self.assertNotIn("is_live", fetched.model_dump())
+        self.assertNotIn("share_id", fetched.model_dump())
+
+        # Existing BSON can retain legacy keys until PATH-057 migration, but it
+        # must not become an application contract or source of truth.
+        stored["is_live"] = True
+        stored["share_id"] = "legacy-share"
+        fetched_legacy = self.run_async(get_hike(hike_id, self.user))
+        self.assertNotIn("is_live", fetched_legacy.model_dump())
+        self.assertNotIn("share_id", fetched_legacy.model_dump())
 
     def test_create_completed_hike_preserves_finish_fields(self):
         hike = HikeCreate(
@@ -315,12 +328,22 @@ class HikeRoutesTests(unittest.TestCase):
         public_live = self.run_async(get_live_session(share_id))
         cheer = self.run_async(cheer_live_session(share_id, SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))))
         stopped = self.run_async(stop_live_session(share_id, self.user))
+        self.run_async(
+            update_live_session(
+                share_id,
+                LiveSessionUpdate(distance_km=1.5),
+                self.user,
+            )
+        )
+        ended_live = self.run_async(get_live_session(share_id))
 
         self.assertEqual(public_live.title, "Live Trail")
         self.assertEqual(public_live.distance_km, 1.4)
         self.assertEqual(cheer["cheer_count"], 1)
         self.assertEqual(self.fake_db.live_sessions.last_find_one_and_update[1], {"$inc": {"cheer_count": 1}})
         self.assertEqual(stopped["status"], "stopped")
+        self.assertFalse(ended_live.is_live)
+        self.assertEqual(ended_live.distance_km, 1.5)
 
     def test_user_planned_delete_requires_owner(self):
         created = self.run_async(create_user_planned_hike(self._sample_planned_hike(), self.user))

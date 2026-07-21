@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from schemas.auth import GoogleLoginSchema
 from schemas.editor_hike import EditorHikeCreate
-from schemas.hike import HikeCreate
+from schemas.hike import HikeCreate, HikeUpdate, LiveSessionUpdate
 from schemas.v1.domain import CoordinateDTO, HikeDTO, MetricDTO, MetricVersionDTO, PointDTO, RouteDTO, UserDTO
 from schemas.user import UserCreate, UserUpdate
 
@@ -116,6 +116,14 @@ class RequestValidationTests(unittest.TestCase):
                 name="Hiker",
                 faved_hike_ids=["x" * 129],
             )
+
+    def test_removed_share_lifecycle_fields_are_rejected(self):
+        for field_name in ("is_live", "share_id"):
+            with self.subTest(model="HikeUpdate", field=field_name), self.assertRaises(ValidationError):
+                HikeUpdate.model_validate({field_name: True if field_name == "is_live" else "legacy-share"})
+
+        with self.assertRaises(ValidationError):
+            LiveSessionUpdate.model_validate({"is_live": True})
 
     def test_routes_reject_unknown_query_parameters(self):
         from fastapi.testclient import TestClient

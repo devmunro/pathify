@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from core.config import PUBLIC_SHARE_BASE_URL
 from schemas.activity import ActivityItem, ActivityResponse
 from schemas.editor_hike import EditorHikeOut
-from schemas.hike import GPSPoint, HikeOut, HikeLiveOut, LiveSessionOut
+from schemas.hike import GPSPoint, HikeOut, LiveSessionOut
 from services.db_utils import resolve_current_user_id
 
 
@@ -75,8 +75,6 @@ def build_hike_document(hike, current_user):
         "difficulty": hike.difficulty,
         "terrain_tags": hike.terrain_tags,
         "is_completed": hike.is_completed,
-        "is_live": False,
-        "share_id": None,
         "created_at": now_utc,
     }
 
@@ -109,16 +107,6 @@ def rebuild_hike_metrics(hike_doc):
     return {
         "distance_km": distance_km,
         "elevation_gain_m": elevation_m,
-    }
-
-
-def build_share_payload(hike_doc):
-    share_id = hike_doc.get("share_id") or str(uuid.uuid4())
-    share_path = f"/hike/share/{share_id}"
-    return {
-        "share_id": share_id,
-        "share_url": f"{PUBLIC_SHARE_BASE_URL}/live/{share_id}" if PUBLIC_SHARE_BASE_URL else share_path,
-        "update": {"share_id": share_id, "is_live": True},
     }
 
 
@@ -162,8 +150,6 @@ def build_live_session_update(payload):
         update_data["distance_km"] = payload.distance_km
     if payload.elevation_gain_m is not None:
         update_data["elevation_gain_m"] = payload.elevation_gain_m
-    if payload.is_live is not None:
-        update_data["is_live"] = payload.is_live
 
     return {"$set": update_data}
 
@@ -176,25 +162,10 @@ def serialize_hike_doc(hike_doc):
     hike_doc.setdefault("elevation_gain_m", 0.0)
     hike_doc.setdefault("difficulty", None)
     hike_doc.setdefault("terrain_tags", [])
-    hike_doc.setdefault("is_live", False)
     hike_doc.setdefault("is_completed", False)
-    hike_doc.setdefault("share_id", None)
     hike_doc.setdefault("path", [])
     hike_doc.setdefault("cheers", [])
     return HikeOut(**hike_doc)
-
-
-def serialize_shared_hike(hike_doc):
-    return HikeLiveOut(
-        title=hike_doc["title"],
-        start_time=hike_doc["start_time"],
-        end_time=hike_doc.get("end_time"),
-        distance_km=hike_doc.get("distance_km", 0.0),
-        elevation_gain_m=hike_doc.get("elevation_gain_m", 0.0),
-        path=[GPSPoint(**point) for point in hike_doc.get("path", [])],
-        terrain_tags=hike_doc.get("terrain_tags", []),
-        is_live=hike_doc.get("is_live", False),
-    )
 
 
 def serialize_live_session(live_doc):

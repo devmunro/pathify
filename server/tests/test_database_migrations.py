@@ -107,3 +107,12 @@ class DatabaseMigrationsTests(unittest.TestCase):
         editor_routes_geo_index = [idx for idx in editor_routes_indexes if idx[0] == [("start_location", "2dsphere")]]
         self.assertEqual(len(editor_routes_geo_index), 1)
         self.assertEqual(editor_routes_geo_index[0][1].get("name"), "editor_routes_start_location")
+
+    def test_live_session_is_the_only_persisted_share_lifecycle(self):
+        hike_properties = COLLECTION_VALIDATORS["hikes"]["$jsonSchema"]["properties"]
+        live_session_properties = COLLECTION_VALIDATORS["live_sessions"]["$jsonSchema"]["properties"]
+
+        self.assertNotIn("is_live", hike_properties)
+        self.assertNotIn("share_id", hike_properties)
+        self.assertIn("is_live", live_session_properties)
+        self.assertIn("share_id", live_session_properties)

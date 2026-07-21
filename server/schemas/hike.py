@@ -70,7 +70,6 @@ class HikeUpdate(StrictRequestModel):
     end_time: Optional[datetime] = None
     path: Optional[List[GPSPoint]] = Field(default=None, min_length=1, max_length=MAX_POINTS_PER_REQUEST)
     terrain_tags: Optional[List[Tag]] = Field(default=None, max_length=MAX_TAGS_PER_REQUEST)
-    is_live: Optional[bool] = None
 
     model_config = ConfigDict(
         extra="forbid",
@@ -80,8 +79,7 @@ class HikeUpdate(StrictRequestModel):
                 "path": [
                     {"lat": 51.5078, "lng": -0.1282, "altitude": 48.5, "timestamp": "2025-09-29T11:59:00Z"}
                 ],
-                "terrain_tags": ["Ridge", "Summit"],
-                "is_live": False
+                "terrain_tags": ["Ridge", "Summit"]
             }
         }
     )
@@ -99,9 +97,7 @@ class HikeOut(BaseModel):
     path: list[GPSPoint]
     cheers: list
     terrain_tags: List[str] = []
-    is_live: bool = False
     is_completed: bool = False
-    share_id: Optional[str] = None
 
     model_config = {
         "json_schema_extra": {
@@ -114,39 +110,10 @@ class HikeOut(BaseModel):
                 "elevation_gain_m": 12.5,
                 "path": [{"lat": 51.5074, "lng": -0.1278, "altitude": 45.0, "timestamp": "2025-09-29T13:42:01Z"}],
                 "cheers": [],
-                "terrain_tags": ["Coastal", "Beach"],
-                "is_live": True,
-                "share_id": "a1b2c3d4-e5f6-g7h8-i9j0"
+                "terrain_tags": ["Coastal", "Beach"]
             }
         }
     }
-
-class HikeLiveOut(BaseModel):
-    """Safe schema for public sharing (no user_id)"""
-    title: str
-    start_time: datetime
-    end_time: datetime | None
-    distance_km: float
-    elevation_gain_m: float
-    path: list[GPSPoint]
-    terrain_tags: List[str]
-    is_live: bool
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "title": "Jane's Morning Walk",
-                "start_time": "2025-09-29T13:42:01Z",
-                "end_time": None,
-                "distance_km": 1.2,
-                "elevation_gain_m": 45.0,
-                "path": [{"lat": 51.5074, "lng": -0.1278, "altitude": 45.0, "timestamp": "2025-09-29T13:42:01Z"}],
-                "terrain_tags": ["Forest"],
-                "is_live": True
-            }
-        }
-    }
-
 
 class LiveSessionStart(StrictRequestModel):
     title: str = Field(min_length=1, max_length=120)
@@ -161,7 +128,6 @@ class LiveSessionUpdate(StrictRequestModel):
     planned_route: Optional[List[GPSPoint]] = Field(default=None, max_length=MAX_POINTS_PER_REQUEST)
     distance_km: Optional[float] = Field(default=None, ge=0, le=1_000)
     elevation_gain_m: Optional[float] = Field(default=None, ge=0, le=20_000)
-    is_live: Optional[bool] = None
 
 
 class LiveSessionStartOut(BaseModel):
