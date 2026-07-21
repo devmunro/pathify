@@ -73,4 +73,42 @@ describe("api auth", () => {
       status: 401,
     });
   });
+
+  it("does not fabricate difficulty for pending activity items", async () => {
+    await AsyncStorage.setItem(
+      "pathify_sync_queue",
+      JSON.stringify([
+        {
+          id: "pending-without-difficulty",
+          endpoint: "/hike/hikes",
+          method: "POST",
+          body: { title: "Pending walk" },
+          timestamp: Date.parse("2026-07-21T07:00:00.000Z"),
+        },
+        {
+          id: "pending-with-difficulty",
+          endpoint: "/hike/hikes",
+          method: "POST",
+          body: { title: "Rated walk", difficulty: 4 },
+          timestamp: Date.parse("2026-07-21T07:01:00.000Z"),
+        },
+      ])
+    );
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        items: [],
+        total_hikes: 0,
+        total_miles: 0,
+        total_elevation: 0,
+      }),
+    });
+
+    const result = await api.hikes.getActivity();
+
+    expect(result.items).toEqual([
+      expect.objectContaining({ id: "pending-without-difficulty", difficulty: null }),
+      expect.objectContaining({ id: "pending-with-difficulty", difficulty: 4 }),
+    ]);
+  });
 });

@@ -415,7 +415,7 @@ export const api = {
             typeof req.body.start_time === "string"
               ? req.body.start_time
               : new Date(req.timestamp).toISOString(),
-          difficulty: typeof req.body.difficulty === "number" ? req.body.difficulty : 3,
+          difficulty: typeof req.body.difficulty === "number" ? req.body.difficulty : null,
           terrain_tags: Array.isArray(req.body.terrain_tags)
             ? req.body.terrain_tags.filter((tag): tag is string => typeof tag === "string")
             : [],
