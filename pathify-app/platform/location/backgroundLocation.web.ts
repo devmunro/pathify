@@ -16,6 +16,9 @@ export const backgroundLocation: BackgroundLocationAdapter = {
   async getCurrentCoordinate(): Promise<TrackingCoordinate> {
     return unsupported();
   },
+  async isBackgroundUpdatesRunning(): Promise<boolean> {
+    return false;
+  },
   async startBackgroundUpdates(): Promise<void> {
     return unsupported();
   },

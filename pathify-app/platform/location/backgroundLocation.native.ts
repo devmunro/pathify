@@ -4,7 +4,7 @@ import * as TaskManager from "expo-task-manager";
 
 import { logger } from "@/utils/logger";
 import { initializeLocalDatabase } from "@/utils/database/index.native";
-import { RecordingRepository, type ObservedPointInput } from "@/utils/database/recordingRepository";
+import { RecordingRepository } from "@/utils/database/recordingRepository";
 
 import type {
   BackgroundLocationAdapter,
@@ -12,38 +12,14 @@ import type {
   TrackingCoordinate,
   TrackingPermission,
 } from "./backgroundLocation";
+import {
+  handleHeadlessLocationBatch,
+  toTrackingCoordinate,
+  type DeliveredLocation,
+} from "./headlessLocationTask";
 
 export const BACKGROUND_LOCATION_TASK = "pathify-background-location-v1";
 const LOCATION_UPDATE_EVENT = "pathify-background-location-update-v1";
-
-function toTrackingCoordinate(location: Location.LocationObject): TrackingCoordinate {
-  const receivedAt = new Date().toISOString();
-  return {
-    latitude: location.coords.latitude,
-    longitude: location.coords.longitude,
-    altitude: location.coords.altitude,
-    observedAt: new Date(location.timestamp).toISOString(),
-    receivedAt,
-    horizontalAccuracyM: location.coords.accuracy,
-    verticalAccuracyM: location.coords.altitudeAccuracy,
-    speedMps: location.coords.speed,
-    headingDegrees: location.coords.heading,
-  };
-}
-
-function toObservedPoint(location: Location.LocationObject, receivedAt: string): ObservedPointInput {
-  return {
-    latitude: location.coords.latitude,
-    longitude: location.coords.longitude,
-    altitudeM: location.coords.altitude,
-    observedAt: new Date(location.timestamp).toISOString(),
-    receivedAt,
-    horizontalAccuracyM: location.coords.accuracy,
-    verticalAccuracyM: location.coords.altitudeAccuracy,
-    speedMps: location.coords.speed,
-    headingDegrees: location.coords.heading,
-  };
-}
 
 // This module is imported by the app root, not by a component lifecycle. Expo
 // may launch the JS bundle solely to execute this task while no view is mounted.
@@ -58,15 +34,14 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
     if (locations.length === 0) return;
 
     try {
-      const database = await initializeLocalDatabase();
-      const persisted = await new RecordingRepository(database).persistActiveLocationBatch(
-        locations.map((location) => toObservedPoint(location, new Date().toISOString()))
-      );
-      for (const [index, location] of locations.entries()) {
-        if (persisted[index]?.accepted) {
-          DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, toTrackingCoordinate(location));
-        }
-      }
+      await handleHeadlessLocationBatch(locations as readonly DeliveredLocation[], {
+        persistBatch: async (points) => {
+          const database = await initializeLocalDatabase();
+          return new RecordingRepository(database).persistActiveLocationBatch(points);
+        },
+        emitAccepted: (coordinate) => DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, coordinate),
+        receivedAt: () => new Date().toISOString(),
+      });
     } catch (persistenceError) {
       logger.error("Unable to persist background location batch", persistenceError);
       return;
@@ -97,7 +72,11 @@ export const backgroundLocation: BackgroundLocationAdapter = {
 
   async getCurrentCoordinate(): Promise<TrackingCoordinate> {
     const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.BestForNavigation });
-    return toTrackingCoordinate(location);
+    return toTrackingCoordinate(location, new Date().toISOString());
+  },
+
+  async isBackgroundUpdatesRunning(): Promise<boolean> {
+    return Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
   },
 
   async startBackgroundUpdates(): Promise<void> {

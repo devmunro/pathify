@@ -23,6 +23,7 @@ export type LocationUpdateSubscription = {
 export type BackgroundLocationAdapter = {
   requestTrackingPermission(): Promise<TrackingPermission>;
   getCurrentCoordinate(): Promise<TrackingCoordinate>;
+  isBackgroundUpdatesRunning(): Promise<boolean>;
   startBackgroundUpdates(): Promise<void>;
   stopBackgroundUpdates(): Promise<void>;
   subscribe(listener: (coordinate: TrackingCoordinate) => void): LocationUpdateSubscription;
@@ -35,6 +36,9 @@ export const backgroundLocation: BackgroundLocationAdapter = {
   },
   async getCurrentCoordinate(): Promise<TrackingCoordinate> {
     throw new Error("Background location recording is only available in the native app.");
+  },
+  async isBackgroundUpdatesRunning(): Promise<boolean> {
+    return false;
   },
   async startBackgroundUpdates(): Promise<void> {
     throw new Error("Background location recording is only available in the native app.");
