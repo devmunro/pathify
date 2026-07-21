@@ -202,24 +202,12 @@ export default function MapScreen() {
     };
   }, [boundDistanceM, boundElevationGainM, canonicalRecordedRoute, guidedRoute]);
 
-  const startGuidedRecording = useCallback(async (mode: "trailhead" | "here") => {
+  const startGuidedRecording = useCallback(async () => {
     if (!guidedRoute || guidedRoute.length === 0) return;
-
-    if (mode === "trailhead") {
-      const [startLng, startLat] = guidedRoute[0];
-      if (cameraRef.current) {
-        cameraRef.current.setCamera({
-          centerCoordinate: [startLng, startLat],
-          animationDuration: 1000,
-        });
-      }
-      contextStart(guidedRoute[0]);
-      return;
-    }
 
     const centered = await centerOnUser();
     if (!centered) return;
-    contextStart();
+    await contextStart();
   }, [centerOnUser, contextStart, guidedRoute]);
 
   const handleStartRecording = useCallback(async () => {
@@ -243,28 +231,31 @@ export default function MapScreen() {
       if (dist > 50) {
         Alert.alert(
           "Start Guided Hike",
-          `You are approximately ${Math.round(dist)}m from the trailhead. Start from the marked beginning or begin from your current location.`,
+          `You are approximately ${Math.round(dist)}m from the trailhead. Start from your current location, or view the marked trailhead before walking there.`,
           [
             { text: "Cancel", style: "cancel" },
             {
               text: "Start Here",
               style: "default",
               onPress: () => {
-                void startGuidedRecording("here");
+                void startGuidedRecording();
               },
             },
             {
-              text: "Go To Trailhead",
+              text: "View Trailhead",
               style: "default",
               onPress: () => {
-                void startGuidedRecording("trailhead");
+                cameraRef.current?.setCamera({
+                  centerCoordinate: [startLng, startLat],
+                  animationDuration: 1000,
+                });
               },
             },
           ]
         );
         return;
       }
-      await startGuidedRecording("trailhead");
+      await contextStart();
       return;
     }
 
@@ -272,7 +263,7 @@ export default function MapScreen() {
     if (!centered) {
       return;
     }
-    contextStart();
+    await contextStart();
   }, [centerOnUser, contextStart, guidedRoute, startGuidedRecording]);
 
   const isStalled = useMemo(() => {

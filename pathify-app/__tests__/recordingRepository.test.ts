@@ -1,5 +1,6 @@
 import { LOCAL_DATABASE_MIGRATIONS } from "@/utils/database/schema";
 import {
+  createLocalPointId,
   MissingActiveRecordingSessionError,
   RecordingRepository,
   type RecordingDatabase,
@@ -157,6 +158,8 @@ describe("PATH-014 recorder schema", () => {
     expect(firstPointWrite?.sql).toContain("horizontal_accuracy_m");
     expect(firstPointWrite?.params).toEqual(expect.arrayContaining([3.5, 7, 1.2, 84]));
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(2);
+    const pointOutboxWrites = database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"));
+    expect(pointOutboxWrites[0].params).toContain(createLocalPointId("hike-1", "session-1", 4));
     expect(database.statements.at(-1)?.sql).toContain("UPDATE local_database_metadata");
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ nextSequence: 6 });
   });
@@ -314,6 +317,45 @@ describe("PATH-014 recorder schema", () => {
     expect(snapshot?.hike.metrics).toMatchObject({ elapsed_time_s: 60, elevation_gain_m: 4 });
     expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(111.195, 2);
     expect(snapshot?.points[0]).toMatchObject({ schema_version: 1, lat: 0, lng: 0, accepted: true });
+    expect(snapshot?.points[0].id).toBe(createLocalPointId("hike-1", "session-1", 0));
+  });
+
+  it("round-trips unknown altitude separately from sea-level altitude and all nullable telemetry", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-nullable", server_hike_id: null, owner_id: null, route_id: null, lifecycle: "completed_local",
+      title: "Nullable metadata", notes: null, started_at: "2026-07-12T09:00:00.000Z", finished_at: "2026-07-12T09:00:05.000Z",
+      latest_sequence: 1, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:00:05.000Z",
+    };
+    database.pointRows = [
+      { id: 40, hike_id: "hike-nullable", device_session_id: "session-nullable", sequence: 0, segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: null, observed_at: "2026-07-12T09:00:00.000Z", received_at: "2026-07-12T09:00:00.100Z", horizontal_accuracy_m: null, vertical_accuracy_m: null, speed_m_s: null, heading_degrees: null, accepted: 0, rejection_reason: "poor_accuracy", processing_version: "gps-filter-v1" },
+      { id: 41, hike_id: "hike-nullable", device_session_id: "session-nullable", sequence: 1, segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 0, observed_at: "2026-07-12T09:00:05.000Z", received_at: "2026-07-12T09:00:05.100Z", horizontal_accuracy_m: 4, vertical_accuracy_m: 8, speed_m_s: 1.1, heading_degrees: 0, accepted: 1, rejection_reason: null, processing_version: "gps-filter-v1" },
+    ];
+    database.eventRows = [
+      { event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      { event_type: "completed", occurred_at: "2026-07-12T09:00:05.000Z" },
+    ];
+
+    const snapshot = await new RecordingRepository(database).getHikeSnapshot("hike-nullable");
+
+    expect(snapshot?.points[0]).toMatchObject({
+      id: createLocalPointId("hike-nullable", "session-nullable", 0),
+      altitude: null,
+      horizontal_accuracy_m: null,
+      vertical_accuracy_m: null,
+      speed_m_s: null,
+      heading_degrees: null,
+      accepted: false,
+    });
+    expect(snapshot?.points[1]).toMatchObject({
+      id: createLocalPointId("hike-nullable", "session-nullable", 1),
+      altitude: 0,
+      horizontal_accuracy_m: 4,
+      vertical_accuracy_m: 8,
+      speed_m_s: 1.1,
+      heading_degrees: 0,
+      accepted: true,
+    });
   });
 
   it("rehydrates the most recent active hike and recreates a missing background session checkpoint", async () => {

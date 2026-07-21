@@ -8,6 +8,8 @@ export type TrackingCoordinate = {
   verticalAccuracyM: number | null;
   speedMps: number | null;
   headingDegrees: number | null;
+  providerTimestampRaw: string | null;
+  normalizationError: "invalid_timestamp" | null;
 };
 
 export type TrackingPermission = {

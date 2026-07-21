@@ -31,7 +31,7 @@ interface HikeContextType {
   totalElevationGain: number;
   isLocked: boolean;
   setIsLocked: (locked: boolean) => void;
-  startRecording: (initialPoint?: number[] | null) => Promise<void>;
+  startRecording: () => Promise<void>;
   pauseRecording: () => Promise<void>;
   resumeRecording: () => Promise<void>;
   finishRecording: () => Promise<void>;
@@ -195,7 +195,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.remove();
   }, [handleNewLocation]);
 
-  const startRecording = async (initialPoint?: number[] | null) => {
+  const startRecording = async () => {
     if (isRecording || transientLifecycle === "preparing") return;
 
     setRecordingSnapshot(null);
@@ -236,22 +236,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const recordedAt = new Date().toISOString();
     let seed: TrackingCoordinate;
     try {
-      if (initialPoint) {
-        const [longitude, latitude, altitude] = initialPoint;
-        seed = {
-          longitude,
-          latitude,
-          altitude: altitude ?? null,
-          observedAt: recordedAt,
-          receivedAt: recordedAt,
-          horizontalAccuracyM: null,
-          verticalAccuracyM: null,
-          speedMps: null,
-          headingDegrees: null,
-        };
-      } else {
-        seed = await backgroundLocation.getCurrentCoordinate();
-      }
+      seed = await backgroundLocation.getCurrentCoordinate();
     } catch (error) {
       logger.warn("Could not obtain the initial recording location", error);
       setOperational((current) => ({ ...current, gps: "unavailable" }));
@@ -286,6 +271,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verticalAccuracyM: seed.verticalAccuracyM,
         speedMps: seed.speedMps,
         headingDegrees: seed.headingDegrees,
+        providerTimestampRaw: seed.providerTimestampRaw,
+        normalizationError: seed.normalizationError,
       }]);
       await repository.recordActiveSegmentTransition({
         id: createLocalId("event"),

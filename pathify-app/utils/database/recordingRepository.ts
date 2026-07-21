@@ -174,6 +174,10 @@ export class MissingActiveHikeError extends Error {
   }
 }
 
+export function createLocalPointId(hikeId: string, deviceSessionId: string, sequence: number): string {
+  return `${hikeId}:${deviceSessionId}:${sequence}`;
+}
+
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
   constructor(private readonly database: RecordingDatabase) {}
@@ -433,7 +437,7 @@ export class RecordingRepository {
           ) VALUES (?, ?, 'point', ?, 'create', ?, ?, ?)`,
           `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
           saved.hikeId,
-          `${saved.deviceSessionId}:${saved.sequence}`,
+          createLocalPointId(saved.hikeId, saved.deviceSessionId, saved.sequence),
           JSON.stringify(saved),
           saved.receivedAt,
           saved.receivedAt
@@ -593,7 +597,7 @@ function validationForDeliveredPoint(
 function toPointDto(row: LocalPointRow): PointDTO {
   return {
     schema_version: 1,
-    id: String(row.id),
+    id: createLocalPointId(row.hike_id, row.device_session_id, row.sequence),
     hike_id: row.hike_id,
     device_session_id: row.device_session_id,
     sequence: row.sequence,

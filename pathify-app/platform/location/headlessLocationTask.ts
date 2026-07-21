@@ -59,6 +59,8 @@ export function normalizeDeliveredLocation(
     verticalAccuracyM: location.coords.altitudeAccuracy,
     speedMps: location.coords.speed,
     headingDegrees: location.coords.heading,
+    providerTimestampRaw: String(location.timestamp),
+    normalizationError,
   };
   return {
     coordinate,
@@ -72,8 +74,8 @@ export function normalizeDeliveredLocation(
       verticalAccuracyM: coordinate.verticalAccuracyM,
       speedMps: coordinate.speedMps,
       headingDegrees: coordinate.headingDegrees,
-      providerTimestampRaw: String(location.timestamp),
-      normalizationError,
+      providerTimestampRaw: coordinate.providerTimestampRaw,
+      normalizationError: coordinate.normalizationError,
     },
   };
 }

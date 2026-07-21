@@ -31,9 +31,9 @@ export function useHikeRecording() {
   } = useHike();
 
   /** Starts a recording through the platform adapter owned by HikeContext. */
-  const startRecording = async (initialPoint?: number[] | null) => {
+  const startRecording = async () => {
     setError(null);
-    await contextStart(initialPoint);
+    await contextStart();
   };
 
   /**
