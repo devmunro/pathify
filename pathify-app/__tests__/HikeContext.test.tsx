@@ -6,6 +6,10 @@ import { HikeProvider, useHike } from "@/context/HikeContext";
 import type { BackgroundLocationOperationalEvent } from "@/platform/location/backgroundLocation";
 import type { RecordingOperationalState } from "@/types/recordingState";
 import {
+  LOW_STORAGE_RECOVERY_BYTES,
+  LOW_STORAGE_WARNING_BYTES,
+} from "@/utils/recording/storageCapacity";
+import {
   LifecycleTransitionConflictError,
   PendingCompletionReviewConflictError,
   RejectedInitialLocationError,
@@ -27,6 +31,7 @@ const mockRequestTrackingPermission = jest.fn();
 const mockGetCurrentCoordinate = jest.fn();
 const mockNotificationAsync = jest.fn().mockResolvedValue(undefined);
 const mockImpactAsync = jest.fn().mockResolvedValue(undefined);
+const mockGetAvailableBytes = jest.fn();
 
 jest.mock("expo-haptics", () => ({
   notificationAsync: (...args: unknown[]) => mockNotificationAsync(...args),
@@ -48,6 +53,12 @@ jest.mock("@/platform/location/backgroundLocation", () => ({
       mockLocationOperationalSubscriber = subscriber;
       return { remove: jest.fn() };
     }),
+  },
+}));
+
+jest.mock("@/platform/storage/deviceStorage", () => ({
+  deviceStorage: {
+    getAvailableBytes: (...args: unknown[]) => mockGetAvailableBytes(...args),
   },
 }));
 
@@ -321,12 +332,14 @@ describe("HikeContext recovery ownership", () => {
     mockGetCurrentCoordinate.mockReset();
     mockNotificationAsync.mockReset();
     mockImpactAsync.mockReset();
+    mockGetAvailableBytes.mockReset();
     mockAuthState = { isHydrating: false, user: { id: "owner-a", email: "a@example.com" } };
     mockLocationOperationalSubscriber = null;
     mockOperationalUpdater = null;
     mockGetHikeSnapshot.mockResolvedValue(null);
     mockNotificationAsync.mockResolvedValue(undefined);
     mockImpactAsync.mockResolvedValue(undefined);
+    mockGetAvailableBytes.mockReturnValue(LOW_STORAGE_RECOVERY_BYTES);
     mockPruneAbandonedDrafts.mockResolvedValue(undefined);
     mockPauseDurableRecording.mockResolvedValue("applied");
     mockResumeDurableRecording.mockResolvedValue("applied");
@@ -754,6 +767,53 @@ describe("HikeContext recovery ownership", () => {
     expect(mockNotificationAsync).toHaveBeenLastCalledWith("error");
   });
 
+  it("projects low device capacity and does not erase it after a successful batch", async () => {
+    const recording = recoveredRecording("owner-a", "hike-a");
+    mockGetAvailableBytes.mockReturnValue(LOW_STORAGE_WARNING_BYTES - 1);
+    mockRecoverDurableRecording.mockResolvedValueOnce(activeResult(recording));
+    mockGetHikeSnapshot.mockResolvedValue(recording);
+
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "storage")).toBe("low_space"));
+
+    act(() => mockLocationOperationalSubscriber?.({
+      type: "batch_persisted",
+      hikeId: "hike-a",
+      deviceSessionId: "session-owner-a",
+      acceptedCount: 1,
+    }));
+
+    await waitFor(() => expect(text(screen, "storage")).toBe("low_space"));
+  });
+
+  it("refreshes capacity before start and clears low-space only at the recovery boundary", async () => {
+    mockGetAvailableBytes.mockReturnValue(LOW_STORAGE_WARNING_BYTES - 1);
+    mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "none" });
+    mockGetHikeSnapshot.mockResolvedValueOnce(recoveredRecording("owner-a", "hike-new"));
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "storage")).toBe("low_space"));
+
+    mockGetAvailableBytes.mockReturnValue(LOW_STORAGE_RECOVERY_BYTES);
+    fireEvent.press(screen.getByTestId("start"));
+
+    await waitFor(() => {
+      expect(text(screen, "lifecycle")).toBe("recording");
+      expect(text(screen, "storage")).toBe("healthy");
+    });
+  });
+
+  it("does not mislabel missing authentication as unavailable storage", async () => {
+    mockAuthState = { isHydrating: false, user: null };
+    mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "none" });
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "storage")).toBe("healthy"));
+
+    fireEvent.press(screen.getByTestId("start"));
+
+    await waitFor(() => expect(text(screen, "lifecycle")).toBe("start_failed"));
+    expect(text(screen, "storage")).toBe("healthy");
+  });
+
   it("keeps resumed GPS acquiring until a newly accepted persisted batch", async () => {
     const dateNow = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-12T09:00:10.000Z"));
     const paused = recoveredRecording("owner-a", "hike-a");
@@ -1155,6 +1215,25 @@ describe("HikeContext recovery ownership", () => {
 
     await waitFor(() => expect(text(screen, "hike")).toBe("hike-b"));
     expect(text(screen, "storage")).toBe("healthy");
+  });
+
+  it("resamples device capacity when a different owner is reconciled", async () => {
+    mockRecoverDurableRecording.mockResolvedValueOnce(
+      activeResult(recoveredRecording("owner-a", "hike-a"))
+    );
+    const screen = render(<HikeProvider><Probe /></HikeProvider>);
+    await waitFor(() => expect(text(screen, "hike")).toBe("hike-a"));
+    expect(text(screen, "storage")).toBe("healthy");
+
+    mockGetAvailableBytes.mockReturnValue(LOW_STORAGE_WARNING_BYTES - 1);
+    mockRecoverDurableRecording.mockResolvedValueOnce(
+      activeResult(recoveredRecording("owner-b", "hike-b"))
+    );
+    mockAuthState = { isHydrating: false, user: { id: "owner-b", email: "b@example.com" } };
+    screen.rerender(<HikeProvider><Probe /></HikeProvider>);
+
+    await waitFor(() => expect(text(screen, "hike")).toBe("hike-b"));
+    expect(text(screen, "storage")).toBe("low_space");
   });
 
   it("preserves same-hike storage failure provenance across OS-only recovery without fallback", async () => {

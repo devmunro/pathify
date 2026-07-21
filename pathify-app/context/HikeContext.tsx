@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import * as Crypto from "expo-crypto";
 
 import { backgroundLocation, type TrackingCoordinate } from "../platform/location/backgroundLocation";
+import { deviceStorage } from "../platform/storage/deviceStorage";
 import type { HikeDTO, HikeLifecycle, PointDTO } from "../types/contracts/v1";
 import {
   initialRecordingState,
@@ -49,6 +50,12 @@ import {
   RecordingRecoveryCoordinatorError,
   RecordingRecoveryStateConflictError,
 } from "../utils/recording/recordingRecoveryCoordinator";
+import {
+  applyStorageCapacity,
+  classifyStorageCapacity,
+  storageHealthAfterSuccessfulWrite,
+  type StorageCapacityHealth,
+} from "../utils/recording/storageCapacity";
 import { syncManager } from "../utils/syncManager";
 import { useAuth } from "./AuthContext";
 
@@ -84,6 +91,7 @@ const HikeContext = createContext<HikeContextType | undefined>(undefined);
 const ACTIVE_LIFECYCLES: readonly HikeLifecycle[] = ["recording", "paused", "interrupted"];
 const UNAUTHENTICATED_OWNER = "__unauthenticated__";
 const RECORDER_RECOVERY_ISSUE = "Recorder recovery needs attention. Pathify could not safely reconcile the recorder.";
+const STORAGE_CAPACITY_SAMPLE_INTERVAL_MS = 60_000;
 
 type OwnerScope = Readonly<{ ownerId: string; generation: number }>;
 type InterruptionNotice = Readonly<{ scope: OwnerScope; hikeId: string }>;
@@ -156,6 +164,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     locationEpoch: number;
   } | null>(null);
   const storageFailureProvenance = useRef<StorageFailureProvenance | null>(null);
+  const storageCapacityHealth = useRef<StorageCapacityHealth>("unknown");
   const lifecycleCommandInFlight = useRef(false);
   const databaseInitialized = useRef(false);
   const recoveryInFlight = useRef<Promise<void> | null>(null);
@@ -287,6 +296,19 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOperational((current) => ({ ...current, connectivity: isOnline ? "online" : "offline" }));
   }, []);
 
+  const refreshStorageCapacity = useCallback(() => {
+    const capacity = classifyStorageCapacity(
+      deviceStorage.getAvailableBytes(),
+      storageCapacityHealth.current
+    );
+    if (capacity === "unknown") return;
+    storageCapacityHealth.current = capacity;
+    setOperational((current) => ({
+      ...current,
+      storage: applyStorageCapacity(current.storage, capacity),
+    }));
+  }, []);
+
   useEffect(() => {
     void refreshConnectivity();
     const subscription = AppState.addEventListener("change", (nextState) => {
@@ -297,6 +319,12 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (!isRecording) return;
+    const interval = setInterval(refreshStorageCapacity, STORAGE_CAPACITY_SAMPLE_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [isRecording, refreshStorageCapacity]);
+
+  useEffect(() => {
+    if (!isRecording) return;
     setProjectionNow(Date.now());
     const interval = setInterval(() => setProjectionNow(Date.now()), 1000);
     return () => clearInterval(interval);
@@ -304,6 +332,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const reconcileRecorder = useCallback((): Promise<void> => {
     if (isAuthHydrating) return Promise.resolve();
+    refreshStorageCapacity();
     const scope = ownerScopeRef.current;
     if (recoveryInFlight.current) {
       if (recoveryScopeInFlight.current !== scope) pendingRecoveryScope.current = scope;
@@ -326,7 +355,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!databaseInitialized.current) {
           await initializeLocalDatabase();
           databaseInitialized.current = true;
-          setOperational((current) => ({ ...current, storage: "healthy" }));
+          setOperational((current) => ({
+            ...current,
+            storage: storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
+          }));
           const repository = await getRecordingRepository();
           await repository?.pruneAbandonedDrafts(
             new Date(Date.now() - LOCAL_DRAFT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
@@ -389,7 +421,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? "unknown"
               : (result.interruptionRecovered || result.recording.sequenceGapDetected ? "degraded" : "acquiring"),
             share: "disabled",
-            storage: matchingStorageFailure ? "write_failed" : "healthy",
+            storage: matchingStorageFailure
+              ? "write_failed"
+              : storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
           }));
           return;
         }
@@ -413,7 +447,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...current,
           gps: "unknown",
           share: "disabled",
-          storage: "healthy",
+          storage: storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
         }));
       } catch (error) {
         if (ownerScopeRef.current !== scope) return;
@@ -477,7 +511,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           share: "disabled",
           storage: recoveryStorageFailure
             ? recoveryError?.stage === "load_checkpoint" ? "unavailable" : "write_failed"
-            : priorStorageFailureMatches ? "write_failed" : "healthy",
+            : priorStorageFailureMatches
+              ? "write_failed"
+              : storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
         }));
       }
     })();
@@ -500,7 +536,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     recoveryInFlight.current = tracked;
     return tracked;
-  }, [isAuthHydrating, ownerScope]);
+  }, [isAuthHydrating, ownerScope, refreshStorageCapacity]);
 
   useEffect(() => {
     void reconcileRecorder();
@@ -544,7 +580,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ) {
         storageFailureProvenance.current = null;
       }
-      setOperational((current) => ({ ...current, storage: "healthy" }));
+      setOperational((current) => ({
+        ...current,
+        storage: storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
+      }));
       void refreshCanonicalSnapshot(undefined, eventLocationEpoch)
         .then((snapshot) => {
           const currentActiveHike = activeHike.current;
@@ -604,9 +643,9 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setBackgroundTracking("unknown");
       setInterruptionNotice(null);
       setOperational((current) => ({ ...current, gps: "acquiring" }));
+      refreshStorageCapacity();
       if (!user?.id) {
         setTransientLifecycle("start_failed");
-        setOperational((current) => ({ ...current, storage: "unavailable" }));
         return false;
       }
 
@@ -697,7 +736,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       storageFailureProvenance.current = null;
       setTransientLifecycle("recording");
-      setOperational((current) => ({ ...current, gps: "acquiring", storage: "healthy" }));
+      setOperational((current) => ({
+        ...current,
+        gps: "acquiring",
+        storage: storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
+      }));
       try {
         const snapshot = await refreshCanonicalSnapshot(result.hikeId);
         if (ownerScopeRef.current !== commandScope) {

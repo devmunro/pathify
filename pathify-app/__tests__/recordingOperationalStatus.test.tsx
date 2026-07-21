@@ -204,6 +204,23 @@ describe("RecordingOperationalStatus", () => {
     expect(StyleSheet.flatten(title.props.style)).toMatchObject({ color: THEME.on_surface });
   });
 
+  it("renders the low-space warning as visible and politely announced text", () => {
+    const screen = render(
+      <RecordingOperationalStatus
+        recordingState={state({ storage: "low_space" })}
+        gpsTelemetry={telemetry()}
+        hasInterruptionNotice={false}
+        commandError={null}
+        nowMs={NOW}
+      />
+    );
+
+    const warning = screen.getByLabelText("Device storage is low");
+    expect(screen.getByText("Free device space before relying on a long recording.")).toBeTruthy();
+    expect(warning.props.accessibilityRole).toBe("alert");
+    expect(warning.props.accessibilityLiveRegion).toBe("polite");
+  });
+
   it("does not label unknown secondary storage as unavailable", () => {
     const screen = render(
       <RecordingOperationalStatus
