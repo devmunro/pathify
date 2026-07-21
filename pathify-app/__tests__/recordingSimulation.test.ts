@@ -1,153 +1,477 @@
+import type { DeliveredLocation } from "@/platform/location/headlessLocationTask";
 import {
-  RecordingRepository,
-  type RecordingDatabase,
-  type RecordingTransaction,
-  type SqlResult,
-} from "@/utils/database/recordingRepository";
-import { playMockGpsSequence } from "@/utils/recording/mockTrailSimulator";
+  chunkLocations,
+  createSyntheticTrail,
+  deliveredLocationToSeed,
+  DeterministicRecorderHarness,
+} from "@/test-support/recording/deterministicRecorderHarness";
 
-type HikeRow = Record<string, unknown>;
-type PointRow = Record<string, unknown>;
-type EventRow = Record<string, unknown>;
+const START = "2026-07-12T09:00:00.000Z";
+const START_MS = Date.parse(START);
 
-class SimulatedRecordingDatabase implements RecordingDatabase {
-  private session: string | null = null;
-  private hikes = new Map<string, HikeRow>();
-  private points: PointRow[] = [];
-  private events: EventRow[] = [];
-
-  async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
-    if (sql.includes("INSERT INTO hikes")) {
-      const [id, owner, route, lifecycle, title, notes, started, _metadata, created, updated] = params;
-      this.hikes.set(String(id), {
-        client_hike_id: id, server_hike_id: null, owner_id: owner, route_id: route, lifecycle, title, notes,
-        started_at: started, finished_at: null, latest_sequence: -1, created_at: created, updated_at: updated,
-      });
-    } else if (sql.includes("local_database_metadata") && sql.includes("INSERT")) {
-      this.session = String(params[1]);
-    } else if (sql.includes("UPDATE local_database_metadata")) {
-      this.session = String(params[0]);
-    } else if (sql.includes("INSERT INTO observed_points")) {
-      const [hikeId, deviceSessionId, sequence, segmentId, latitude, longitude, altitudeM, observedAt, receivedAt, horizontalAccuracyM, verticalAccuracyM, speedMps, headingDegrees, accepted, rejectionReason, processingVersion] = params;
-      this.points.push({
-        id: this.points.length + 1, hike_id: hikeId, device_session_id: deviceSessionId, sequence, segment_id: segmentId,
-        latitude, longitude, altitude_m: altitudeM, observed_at: observedAt, received_at: receivedAt,
-        horizontal_accuracy_m: horizontalAccuracyM, vertical_accuracy_m: verticalAccuracyM, speed_m_s: speedMps,
-        heading_degrees: headingDegrees, accepted, rejection_reason: rejectionReason, processing_version: processingVersion,
-      });
-    } else if (sql.includes("UPDATE hikes SET latest_sequence")) {
-      const [sequence, updatedAt, hikeId] = params;
-      const hike = this.hikes.get(String(hikeId));
-      if (hike) Object.assign(hike, { latest_sequence: sequence, updated_at: updatedAt });
-    } else if (sql.includes("INSERT INTO segment_events")) {
-      const [_id, hikeId, _segmentId, eventType, _from, _to, occurredAt] = params;
-      this.events.push({ hike_id: hikeId, event_type: eventType, occurred_at: occurredAt });
-    } else if (sql.includes("SET lifecycle")) {
-      const [lifecycle, _completedLifecycle, occurredAt, updatedAt, hikeId] = params;
-      const hike = this.hikes.get(String(hikeId));
-      if (sql.includes("AND lifecycle = ?") && hike?.lifecycle !== params.at(-1)) {
-        return { changes: 0, lastInsertRowId: this.points.length };
-      }
-      if (hike) Object.assign(hike, { lifecycle, finished_at: lifecycle === "completed_local" ? occurredAt : hike.finished_at, updated_at: updatedAt });
-    }
-    return { changes: 1, lastInsertRowId: this.points.length };
-  }
-
-  async getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null> {
-    if (sql.includes("local_database_metadata")) return this.session ? ({ value: this.session } as T) : null;
-    if (sql.includes("FROM hikes WHERE client_hike_id")) return (this.hikes.get(String(params[0])) ?? null) as T | null;
-    if (sql.includes("WHERE lifecycle IN")) return (Array.from(this.hikes.values()).find((hike) => hike.lifecycle === "recording" || hike.lifecycle === "paused") ?? null) as T | null;
-    return null;
-  }
-
-  async getAllAsync<T>(sql: string, ...params: unknown[]): Promise<T[]> {
-    const hikeId = String(params[0]);
-    if (sql.includes("FROM observed_points")) return this.points.filter((point) => point.hike_id === hikeId) as T[];
-    if (sql.includes("FROM segment_events")) return this.events.filter((event) => event.hike_id === hikeId) as T[];
-    return [];
-  }
-
-  async withExclusiveTransactionAsync(task: (transaction: RecordingTransaction) => Promise<void>): Promise<void> {
-    await task(this);
-  }
+function isoAt(millisecondsAfterStart: number): string {
+  return new Date(START_MS + millisecondsAfterStart).toISOString();
 }
 
-describe("mock GPS recording simulation", () => {
-  it("persists a standard multi-batch trail and produces the expected canonical distance", async () => {
-    const repository = new RecordingRepository(new SimulatedRecordingDatabase());
-    const startedAt = "2026-07-12T09:00:00.000Z";
-    await repository.createHike({ clientHikeId: "sim-hike", lifecycle: "recording", startedAt, createdAt: startedAt });
-    await repository.activateRecordingSession({ hikeId: "sim-hike", deviceSessionId: "sim-session", segmentId: "sim-segment", nextSequence: 0 }, startedAt);
-    await repository.recordActiveSegmentTransition({
-      id: "sim-start", eventType: "recording_started", lifecycleFrom: "preparing", lifecycleTo: "recording", occurredAt: startedAt, recordedAt: startedAt,
-    });
+function receivedAt(location: DeliveredLocation): string {
+  return new Date(location.timestamp + 100).toISOString();
+}
 
-    const persisted = await playMockGpsSequence(repository, [
-      { latitude: 0, longitude: 0, altitudeM: 100, observedAt: "2026-07-12T09:00:00.000Z", receivedAt: "2026-07-12T09:00:00.100Z", horizontalAccuracyM: 3, verticalAccuracyM: 5, speedMps: 1.9, headingDegrees: 90 },
-      { latitude: 0, longitude: 0.001, altitudeM: 104, observedAt: "2026-07-12T09:01:00.000Z", receivedAt: "2026-07-12T09:01:00.100Z", horizontalAccuracyM: 3, verticalAccuracyM: 5, speedMps: 1.9, headingDegrees: 90 },
-      { latitude: 0, longitude: 0.002, altitudeM: 108, observedAt: "2026-07-12T09:02:00.000Z", receivedAt: "2026-07-12T09:02:00.100Z", horizontalAccuracyM: 3, verticalAccuracyM: 5, speedMps: 1.9, headingDegrees: 90 },
-    ], 2);
-    await repository.recordActiveSegmentTransition({
-      id: "sim-complete", eventType: "completed", lifecycleFrom: "recording", lifecycleTo: "completed_local", occurredAt: "2026-07-12T09:02:00.000Z", recordedAt: "2026-07-12T09:02:00.100Z",
-    });
-
-    const snapshot = await repository.getHikeSnapshot("sim-hike");
-    expect(persisted.every((point) => point.accepted)).toBe(true);
-    expect(snapshot?.points).toHaveLength(3);
-    expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(222.39, 1);
-    expect(snapshot?.hike.metrics.elevation_gain_m).toBe(8);
-    expect(snapshot?.hike.metrics).toMatchObject({ elapsed_time_s: 120, moving_time_s: 120, point_count: 3 });
-  });
-
-  it("persists a pause boundary, rejects late movement, and resumes in a non-bridging segment", async () => {
-    const repository = new RecordingRepository(new SimulatedRecordingDatabase());
-    const startedAt = "2026-07-12T09:00:00.000Z";
-    await repository.createHike({ clientHikeId: "pause-hike", lifecycle: "recording", startedAt, createdAt: startedAt });
-    await repository.activateRecordingSession({ hikeId: "pause-hike", deviceSessionId: "pause-session", segmentId: "segment-1", nextSequence: 0 }, startedAt);
-    await repository.recordActiveSegmentTransition({
-      id: "pause-start", eventType: "recording_started", lifecycleFrom: "preparing", lifecycleTo: "recording", occurredAt: startedAt, recordedAt: startedAt,
-    });
-    const point = (longitude: number, altitudeM: number, minute: number) => ({
+function sample(
+  secondsAfterStart: number,
+  longitude: number,
+  overrides: Partial<DeliveredLocation["coords"]> = {}
+): DeliveredLocation {
+  return {
+    coords: {
       latitude: 0,
       longitude,
-      altitudeM,
-      observedAt: `2026-07-12T09:${String(minute).padStart(2, "0")}:00.000Z`,
-      receivedAt: `2026-07-12T09:${String(minute).padStart(2, "0")}:00.100Z`,
-      horizontalAccuracyM: 3,
-      verticalAccuracyM: 5,
-      speedMps: 1.9,
-      headingDegrees: 90,
-    });
+      altitude: 100,
+      accuracy: 4,
+      altitudeAccuracy: 5,
+      speed: 0.4,
+      heading: 90,
+      ...overrides,
+    },
+    timestamp: START_MS + (secondsAfterStart * 1000),
+  };
+}
 
-    await repository.persistActiveLocationBatch([point(0, 100, 0), point(0.001, 104, 1)]);
-    await repository.recordPauseResumeTransition({
-      id: "pause-event", eventType: "paused", lifecycleFrom: "recording", lifecycleTo: "paused",
-      occurredAt: "2026-07-12T09:02:00.000Z", recordedAt: "2026-07-12T09:02:00.000Z",
-    });
-    const [late] = await repository.persistActiveLocationBatch([point(0.005, 150, 3)]);
-    await repository.recordPauseResumeTransition({
-      id: "resume-event", eventType: "resumed", lifecycleFrom: "paused", lifecycleTo: "recording",
-      occurredAt: "2026-07-12T09:05:00.000Z", recordedAt: "2026-07-12T09:05:00.000Z",
-      nextSegmentId: "segment-2",
-    });
-    await repository.persistActiveLocationBatch([point(0.01, 120, 6), point(0.011, 124, 7)]);
-    await repository.recordActiveSegmentTransition({
-      id: "pause-complete", eventType: "completed", lifecycleFrom: "recording", lifecycleTo: "completed_local",
-      occurredAt: "2026-07-12T09:10:00.000Z", recordedAt: "2026-07-12T09:10:00.000Z",
-    });
+async function runSixtyMinuteScenario() {
+  const trail = createSyntheticTrail({
+    startAt: START,
+    count: 121,
+    intervalMs: 30_000,
+    longitudeStep: 0.0001,
+    altitudeStepM: 1,
+    speedMps: 0.4,
+  });
+  const harness = new DeterministicRecorderHarness(START);
+  const hikeId = await harness.start({
+    routeId: "route-golden-hour",
+    seed: deliveredLocationToSeed(trail[0], receivedAt(trail[0])),
+  });
 
-    const snapshot = await repository.getHikeSnapshot("pause-hike");
-    expect(late).toMatchObject({ accepted: false, rejectionReason: "inactive_lifecycle" });
-    expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(222.39, 1);
-    expect(snapshot?.hike.metrics).toMatchObject({
-      elapsed_time_s: 600,
-      paused_time_s: 180,
-      moving_time_s: 420,
-      elevation_gain_m: 8,
-      point_count: 4,
+  const foregroundBeforeLock = await harness.deliverBatches(trail.slice(1, 41), 7);
+  harness.killProcess();
+  const screenLocked = await harness.deliverBatches(
+    trail.slice(41, 81),
+    6,
+    { headless: true }
+  );
+  const recovery = await harness.relaunch();
+  const foregroundAfterLock = await harness.deliverBatches(trail.slice(81), 8);
+  const snapshot = await harness.snapshot(hikeId);
+  const facts = harness.facts();
+
+  return {
+    hikeId,
+    recovery,
+    snapshot,
+    facts,
+    deliveredForeground: [...foregroundBeforeLock, ...foregroundAfterLock]
+      .reduce((sum, result) => sum + result.deliveredCount, 0),
+    deliveredScreenLocked: screenLocked.reduce((sum, result) => sum + result.deliveredCount, 0),
+    persistedScreenLocked: screenLocked.reduce((sum, result) => sum + result.persistedCount, 0),
+    deterministicDigest: {
+      hikeId,
+      lifecycle: snapshot?.hike.lifecycle,
+      routeId: snapshot?.hike.route_id,
+      latestSequence: snapshot?.hike.latest_sequence,
+      metrics: snapshot?.hike.metrics,
+      points: facts.points,
+      events: facts.events,
+      activeSession: facts.activeSession,
+    },
+  };
+}
+
+describe("PATH-026 deterministic recorder lifecycle harness", () => {
+  it("retains a 60-minute, 121-point hike across 20 minutes without a React process", async () => {
+    const result = await runSixtyMinuteScenario();
+
+    expect(result.deliveredForeground).toBe(80);
+    expect(result.deliveredScreenLocked).toBe(40);
+    expect(result.persistedScreenLocked).toBe(40);
+    expect(result.recovery).toMatchObject({
+      kind: "active",
+      taskRunning: true,
+      interruptionRecovered: false,
     });
-    expect(snapshot?.points.filter((saved) => saved.accepted).map((saved) => saved.segment_id)).toEqual([
-      "segment-1", "segment-1", "segment-2", "segment-2",
+    if (result.recovery.kind !== "active") throw new Error("Expected active recovery.");
+    expect(result.recovery.recording).toMatchObject({
+      hike: {
+        lifecycle: "recording",
+        route_id: "route-golden-hour",
+        latest_sequence: 80,
+        metrics: {
+          elapsed_time_s: 2400,
+          moving_time_s: 2400,
+          paused_time_s: 0,
+          point_count: 81,
+          elevation_gain_m: 78,
+        },
+      },
+      session: { nextSequence: 81 },
+    });
+    expect(result.recovery.recording.points).toHaveLength(81);
+    expect(result.facts.points).toHaveLength(121);
+    expect(result.facts.points.map((point) => point.sequence)).toEqual(
+      Array.from({ length: 121 }, (_, index) => index)
+    );
+    expect(result.facts.points.every((point) => point.accepted)).toBe(true);
+    expect(new Set(result.facts.points.map((point) => point.segmentId)).size).toBe(1);
+    expect(result.facts.activeSession).toMatchObject({
+      hikeId: result.hikeId,
+      nextSequence: 121,
+    });
+    expect(result.snapshot?.hike).toMatchObject({
+      lifecycle: "recording",
+      route_id: "route-golden-hour",
+      latest_sequence: 120,
+      metrics: {
+        elapsed_time_s: 3600,
+        moving_time_s: 3600,
+        paused_time_s: 0,
+        point_count: 121,
+        elevation_gain_m: 120,
+      },
+    });
+    expect(result.snapshot?.hike.metrics.distance_m).toBeCloseTo(1_334.34, 1);
+  });
+
+  it("replays the same world with identical identities, outcomes, metrics, and events", async () => {
+    const first = await runSixtyMinuteScenario();
+    const second = await runSixtyMinuteScenario();
+
+    expect(second.deterministicDigest).toEqual(first.deterministicDigest);
+  });
+
+  it("retains anomaly evidence and deterministically prevents rejected or gapped points from bridging metrics", async () => {
+    const harness = new DeterministicRecorderHarness(START);
+    const seed = sample(0, 0);
+    const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
+    const normal = sample(60, 0.0001, { altitude: 104 });
+    const duplicate = sample(60, 0.0001, { altitude: 104 });
+    const outOfOrder = sample(30, 0.00005, { altitude: 102 });
+    const poorAccuracy = sample(120, 0.0002, { accuracy: 150 });
+    const poorAltitude = sample(180, 0.0003, { altitude: null });
+    const teleport = sample(240, 0.1, { altitude: 130 });
+    const tunnelGap = sample(600, 0.0004, { altitude: 108 });
+    const clockRollback = sample(590, 0.00039, { altitude: 108 });
+    const invalidAltitude = sample(660, 0.00041, { altitude: 20_000 });
+    const stationaryJitter = sample(720, 0.00040001, { altitude: 109, speed: 0 });
+    const anomalies = [
+      normal,
+      duplicate,
+      outOfOrder,
+      poorAccuracy,
+      poorAltitude,
+      teleport,
+      tunnelGap,
+      clockRollback,
+      invalidAltitude,
+      stationaryJitter,
+    ];
+
+    harness.clock.set(isoAt(721_000));
+    const delivery = await harness.deliver(anomalies, { headless: true });
+    const snapshot = await harness.snapshot(hikeId);
+    const points = harness.facts().points;
+
+    expect(delivery).toEqual({ deliveredCount: 10, persistedCount: 10, emittedCount: 4 });
+    expect(points).toHaveLength(11);
+    expect(points.slice(1).map((point) => point.rejectionReason)).toEqual([
+      null,
+      "duplicate_observation",
+      "non_monotonic_timestamp",
+      "poor_horizontal_accuracy",
+      null,
+      "speed_spike",
+      null,
+      "non_monotonic_timestamp",
+      "invalid_sensor_metadata",
+      null,
     ]);
+    expect(snapshot?.points[4]).toMatchObject({
+      sequence: 4,
+      horizontal_accuracy_m: 150,
+      accepted: false,
+      rejection_reason: "poor_horizontal_accuracy",
+    });
+    expect(snapshot?.points[5]).toMatchObject({
+      sequence: 5,
+      altitude: null,
+      accepted: true,
+    });
+    expect(snapshot?.points[9]).toMatchObject({
+      sequence: 9,
+      altitude: 20_000,
+      accepted: false,
+      rejection_reason: "invalid_sensor_metadata",
+    });
+    expect(new Set(points.filter((point) => point.accepted).map((point) => point.segmentId)).size).toBe(2);
+    expect(snapshot?.hike.metrics).toMatchObject({ point_count: 5, elevation_gain_m: 4 });
+    expect(snapshot?.hike.metrics.distance_m).toBeGreaterThan(30);
+    expect(snapshot?.hike.metrics.distance_m).toBeLessThan(50);
+  });
+
+  it("keeps switchback and bounded stationary-jitter golden traces explicit", async () => {
+    const switchback = [
+      sample(0, 0, { latitude: 0, altitude: 100, speed: 1.3 }),
+      sample(60, 0.0005, { latitude: 0.0005, altitude: 105, speed: 1.3 }),
+      sample(120, 0, { latitude: 0.001, altitude: 110, speed: 1.3 }),
+      sample(180, 0.0005, { latitude: 0.0015, altitude: 115, speed: 1.3 }),
+      sample(240, 0, { latitude: 0.002, altitude: 120, speed: 1.3 }),
+      sample(300, 0.0005, { latitude: 0.0025, altitude: 125, speed: 1.3 }),
+      sample(360, 0, { latitude: 0.003, altitude: 130, speed: 1.3 }),
+    ];
+    const switchbackHarness = new DeterministicRecorderHarness(START);
+    const switchbackId = await switchbackHarness.start({
+      seed: deliveredLocationToSeed(switchback[0], receivedAt(switchback[0])),
+    });
+    await switchbackHarness.deliverBatches(switchback.slice(1), 3);
+    const switchbackSnapshot = await switchbackHarness.snapshot(switchbackId);
+
+    expect(switchbackHarness.facts().points.every((point) => point.accepted)).toBe(true);
+    expect(switchbackSnapshot?.hike.metrics).toMatchObject({
+      point_count: 7,
+      elevation_gain_m: 30,
+      highest_altitude_m: 130,
+      lowest_altitude_m: 100,
+    });
+    expect(switchbackSnapshot?.hike.metrics.distance_m).toBeCloseTo(471.76, 1);
+
+    // gps-filter-v2 does not claim a motion classifier. It retains plausible
+    // bounded jitter and the golden metric makes that current policy visible.
+    const jitter = [
+      sample(0, 0, { latitude: 0, altitude: 100, speed: 0 }),
+      sample(60, 0, { latitude: 0.000005, altitude: 100, speed: 0 }),
+      sample(120, 0.000005, { latitude: 0, altitude: 100, speed: 0 }),
+      sample(180, 0, { latitude: -0.000005, altitude: 100, speed: 0 }),
+      sample(240, -0.000005, { latitude: 0, altitude: 100, speed: 0 }),
+      sample(300, 0, { latitude: 0.000005, altitude: 100, speed: 0 }),
+      sample(360, 0.000005, { latitude: 0, altitude: 100, speed: 0 }),
+      sample(420, 0, { latitude: -0.000005, altitude: 100, speed: 0 }),
+      sample(480, 0, { latitude: 0, altitude: 100, speed: 0 }),
+    ];
+    const jitterHarness = new DeterministicRecorderHarness(START);
+    const jitterId = await jitterHarness.start({
+      seed: deliveredLocationToSeed(jitter[0], receivedAt(jitter[0])),
+    });
+    await jitterHarness.deliverBatches(jitter.slice(1), 4);
+    const jitterSnapshot = await jitterHarness.snapshot(jitterId);
+
+    expect(jitterHarness.facts().points.every((point) => point.accepted)).toBe(true);
+    expect(jitterSnapshot?.hike.metrics.point_count).toBe(9);
+    expect(jitterSnapshot?.hike.metrics.distance_m).toBeGreaterThan(5);
+    expect(jitterSnapshot?.hike.metrics.distance_m).toBeLessThan(7);
+  });
+
+  it("rolls an injected mid-batch storage failure back without advancing sequence or leaving partial rows", async () => {
+    const harness = new DeterministicRecorderHarness(START);
+    const trail = createSyntheticTrail({ startAt: START, count: 4, intervalMs: 60_000 });
+    const hikeId = await harness.start({
+      seed: deliveredLocationToSeed(trail[0], receivedAt(trail[0])),
+    });
+    const before = harness.facts();
+    harness.failPointWriteWithinNextBatch(2);
+
+    await expect(harness.deliverBatches(trail.slice(1), 3)).rejects.toThrow(
+      "Injected deterministic point-write failure"
+    );
+    expect(harness.facts()).toEqual(before);
+
+    await harness.deliverBatches(trail.slice(1), 3);
+    const after = harness.facts();
+    expect(after.points.map((point) => point.sequence)).toEqual([0, 1, 2, 3]);
+    expect(after.activeSession).toMatchObject({ hikeId, nextSequence: 4 });
+    expect(after.hikes[0]).toMatchObject({ latestSequence: 3 });
+  });
+
+  it("restores pause timing, accepted segments, raw rows, and sequence after process recreation", async () => {
+    const harness = new DeterministicRecorderHarness(START);
+    const seed = sample(0, 0, { altitude: 100 });
+    const hikeId = await harness.start({
+      routeId: "route-pause-recovery",
+      seed: deliveredLocationToSeed(seed, receivedAt(seed)),
+    });
+    await harness.deliverBatches([sample(60, 0.0001, { altitude: 104 })], 1);
+    harness.clock.set(isoAt(120_000));
+    await harness.pause();
+    await harness.deliverBatches([sample(180, 0.005, { altitude: 150 })], 1, { headless: true });
+    harness.clock.set(isoAt(300_000));
+    await harness.resume();
+    await harness.deliverBatches([
+      sample(360, 0.01, { altitude: 120 }),
+      sample(420, 0.0101, { altitude: 124 }),
+    ], 2);
+    harness.killProcess();
+
+    const recovery = await harness.relaunch();
+    const snapshot = await harness.snapshot(hikeId);
+    const facts = harness.facts();
+    const acceptedSegments = facts.points
+      .filter((point) => point.accepted)
+      .map((point) => point.segmentId);
+
+    expect(recovery).toMatchObject({ kind: "active", interruptionRecovered: false });
+    expect(snapshot?.hike).toMatchObject({
+      lifecycle: "recording",
+      route_id: "route-pause-recovery",
+      latest_sequence: 4,
+      metrics: {
+        elapsed_time_s: 420,
+        moving_time_s: 240,
+        paused_time_s: 180,
+        point_count: 4,
+      },
+    });
+    expect(facts.points[2]).toMatchObject({ accepted: false, rejectionReason: "inactive_lifecycle" });
+    expect(acceptedSegments[0]).toBe(acceptedSegments[1]);
+    expect(acceptedSegments[2]).toBe(acceptedSegments[3]);
+    expect(acceptedSegments[2]).not.toBe(acceptedSegments[1]);
+    expect(facts.activeSession).toMatchObject({ nextSequence: 5, segmentId: acceptedSegments[3] });
+  });
+
+  it("records an interruption before restarting a missing native task and resumes in a fresh segment", async () => {
+    const harness = new DeterministicRecorderHarness(START);
+    const seed = sample(0, 0);
+    const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
+    await harness.deliverBatches([sample(300, 0.0005)], 1);
+    const priorSegment = harness.facts().activeSession?.segmentId;
+    harness.setNativeTaskRunning(false);
+    harness.killProcess();
+    harness.clock.advance(300_000);
+
+    const recovery = await harness.relaunch();
+    const recoveredSegment = harness.facts().activeSession?.segmentId;
+    await harness.deliverBatches([sample(660, 0.0006)], 1);
+    const snapshot = await harness.snapshot(hikeId);
+
+    expect(recovery).toMatchObject({
+      kind: "active",
+      taskRunning: true,
+      interruptionRecovered: true,
+    });
+    expect(harness.isNativeTaskRunning()).toBe(true);
+    expect(recoveredSegment).not.toBe(priorSegment);
+    expect(harness.facts().events.map((event) => event.eventType)).toEqual([
+      "recording_started",
+      "interrupted",
+      "resumed",
+    ]);
+    expect(snapshot?.hike.metrics).toMatchObject({
+      elapsed_time_s: 660,
+      paused_time_s: 300,
+      moving_time_s: 360,
+      point_count: 3,
+    });
+    expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(55.6, 0);
+  });
+
+  it("reconciles a process death after durable start preparation from native task truth", async () => {
+    const runningHarness = new DeterministicRecorderHarness(START);
+    const runningSeed = sample(0, 0);
+    const runningHikeId = await runningHarness.prepareStart(
+      deliveredLocationToSeed(runningSeed, receivedAt(runningSeed)),
+      "route-pending-start"
+    );
+    expect(runningHarness.facts().hikes[0]).toMatchObject({
+      hikeId: runningHikeId,
+      lifecycle: "preparing",
+    });
+    expect(runningHarness.facts().activeSession?.pendingOperation).toMatchObject({ type: "start" });
+    expect(runningHarness.isNativeTaskRunning()).toBe(false);
+    runningHarness.setNativeTaskRunning(true);
+    runningHarness.killProcess();
+    const confirmed = await runningHarness.relaunch();
+
+    expect(confirmed).toMatchObject({ kind: "active", taskRunning: true });
+    expect((await runningHarness.snapshot(runningHikeId))?.hike).toMatchObject({
+      lifecycle: "recording",
+      route_id: "route-pending-start",
+      latest_sequence: 0,
+    });
+    expect(runningHarness.facts().activeSession?.pendingOperation).toBeUndefined();
+
+    const stoppedHarness = new DeterministicRecorderHarness(START);
+    const stoppedSeed = sample(0, 0);
+    const stoppedHikeId = await stoppedHarness.prepareStart(
+      deliveredLocationToSeed(stoppedSeed, receivedAt(stoppedSeed))
+    );
+    expect(stoppedHarness.facts().hikes[0]?.lifecycle).toBe("preparing");
+    stoppedHarness.killProcess();
+    const failed = await stoppedHarness.relaunch();
+
+    expect(failed).toEqual({ kind: "start_failed", hikeId: stoppedHikeId });
+    expect((await stoppedHarness.snapshot(stoppedHikeId))?.hike.lifecycle).toBe("start_failed");
+    expect(stoppedHarness.facts()).toMatchObject({ activeSession: null });
+    expect(stoppedHarness.facts().points).toHaveLength(1);
+  });
+
+  it("finalises a durable finish intent after death with either native task state", async () => {
+    for (const nativeTaskRunning of [true, false]) {
+      const harness = new DeterministicRecorderHarness(START);
+      const seed = sample(0, 0);
+      const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
+      await harness.deliverBatches([sample(60, 0.0001)], 1);
+      await harness.beginFinish();
+      expect(harness.facts().activeSession?.pendingOperation).toMatchObject({
+        type: "finish",
+        priorLifecycle: "recording",
+      });
+      expect(harness.facts().hikes[0]?.lifecycle).toBe("recording");
+      harness.setNativeTaskRunning(nativeTaskRunning);
+      harness.killProcess();
+
+      const finalised = await harness.relaunch();
+      const snapshot = await harness.snapshot(hikeId);
+      expect(finalised).toEqual({ kind: "completed", hikeId });
+      expect(snapshot?.hike).toMatchObject({ lifecycle: "completed_local", latest_sequence: 1 });
+      expect(snapshot?.points).toHaveLength(2);
+      expect(harness.isNativeTaskRunning()).toBe(false);
+      expect(harness.facts().activeSession).toBeNull();
+      expect(await harness.pendingCompletionReview()).toBe(hikeId);
+
+      harness.killProcess();
+      const reopened = await harness.relaunch();
+      expect(reopened).toEqual({ kind: "completed", hikeId });
+      expect(harness.facts().activeSession).toBeNull();
+    }
+  });
+
+  it("reopens a coordinator-committed finish after death before navigation", async () => {
+    const harness = new DeterministicRecorderHarness(START);
+    const seed = sample(0, 0);
+    const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
+    await harness.deliverBatches([sample(60, 0.0001)], 1);
+    const completedId = await harness.finish();
+    harness.killProcess();
+
+    expect(completedId).toBe(hikeId);
+    await expect(harness.relaunch()).resolves.toEqual({ kind: "completed", hikeId });
+    expect((await harness.snapshot(hikeId))?.hike.lifecycle).toBe("completed_local");
+  });
+
+  it("never projects another owner's active recorder during relaunch", async () => {
+    const harness = new DeterministicRecorderHarness(START, "owner-a");
+    const seed = sample(0, 0);
+    const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
+    harness.killProcess();
+
+    const recovery = await harness.relaunch("owner-b");
+    expect(recovery).toEqual({ kind: "none" });
+    expect(await harness.snapshot(hikeId, "owner-b")).toBeNull();
+    expect(harness.facts().activeSession).toMatchObject({ hikeId });
+    expect(harness.isNativeTaskRunning()).toBe(false);
+  });
+
+  it("partitions callbacks deterministically and rejects invalid harness input", () => {
+    const trail = createSyntheticTrail({ startAt: START, count: 5, intervalMs: 1000 });
+    expect(chunkLocations(trail, 2).map((batch) => batch.length)).toEqual([2, 2, 1]);
+    expect(() => chunkLocations(trail, 0)).toThrow("positive integer");
+    expect(() => createSyntheticTrail({ startAt: START, count: 0, intervalMs: 1000 }))
+      .toThrow("positive integer");
   });
 });

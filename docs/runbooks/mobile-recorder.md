@@ -84,6 +84,25 @@ ADR-023 requires reconciliation before an active recorder is projected:
 
 Explicit force-stop/force-quit may prevent further OS delivery. On reopen, preserve committed evidence and surface an interruption; do not claim that tracking continued.
 
+## Deterministic lifecycle simulation
+
+`recordingSimulation.test.ts` runs the production headless callback, repository, lifecycle coordinators, and recovery coordinator inside a deterministic test world. The world has an injected UTC clock and stable IDs, an independently controlled native-task state, and a transactional SQLite contract model. Killing the simulated process serializes the durable rows by value and discards repository, coordinator, listener, and projection objects before fresh instances are opened.
+
+The required CI scenarios protect:
+
+- a 60-minute, 121-point trace with 20 minutes delivered headlessly while no React process exists;
+- exact raw-point cardinality, contiguous sequence, route identity, segment boundaries, provisional metrics, and repeatable output;
+- mountain switchbacks, slow ascent, duplicates, out-of-order and rollback timestamps, poor accuracy/altitude, impossible jumps, bounded stationary jitter, and gaps;
+- transaction rollback on a mid-batch write failure;
+- pause/resume timing and non-bridging segments across relaunch;
+- recovery with the native task still running and explicit interruption/resume when it is missing;
+- pending-start reconciliation from native truth and pending-finish recovery to the exact owner-scoped `completed_local` review;
+- refusal to project another owner's active recorder.
+
+This harness proves platform-neutral ordering and persistence contracts in Jest. It does not execute Expo SQLite, OS permission dialogs, Android services, iOS background modes, or actual process termination. Keep migration tests and the Android/iOS field matrix as separate gates; never use a green deterministic run as evidence that force-stop or force-quit continues location delivery.
+
+`gps-filter-v2` does not claim a stationary-motion classifier. Its bounded-jitter fixture makes the small accepted distance explicit; changing that policy requires a new processing version rather than silently changing historical interpretation.
+
 ## Operational status and accessibility
 
 ADR-025 defines the recorder's safety-facing UI projection:
