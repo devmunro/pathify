@@ -62,6 +62,9 @@ ADR-022 defines the compensating lifecycle saga. Operationally:
 - the finish UI reloads the owner-scoped snapshot by that ID, never by route payload or React projection;
 - **Keep on Device & Close Review** acknowledges the exact pointer without deleting the hike; **Review Later** retains it;
 - a primary failure and failed compensation leave the pending operation intact for PATH-023 recovery and must never be reported as success.
+- compensation errors identify `native_restore` separately from `durable_rollback`: only durable primary writes or durable rollback failures imply failed storage, while only native stages imply failed GPS/task control.
+- lifecycle/CAS conflicts or any failed command compensation must hide the stale projection and run canonical recovery before another recorder action;
+- if an ambiguous finish recovers as completed while Map is mounted, open the exact local completion ID once; do not reopen an unrelated Review Later pointer.
 
 ## Relaunch recovery
 
@@ -80,3 +83,25 @@ ADR-023 requires reconciliation before an active recorder is projected:
 - never persist a raw Live Share capability in the recorder checkpoint.
 
 Explicit force-stop/force-quit may prevent further OS delivery. On reopen, preserve committed evidence and surface an interruption; do not claim that tracking continued.
+
+## Operational status and accessibility
+
+ADR-025 defines the recorder's safety-facing UI projection:
+
+- keep lifecycle, GPS, storage, screen-off capability, and interruption facts independent;
+- choose the highest-severity headline without hiding lower-priority simultaneous indicators;
+- age GPS from the last accepted receipt: degraded at 20 seconds and unavailable at 60 seconds;
+- never let rejected observations refresh the “last reliable fix” clock or infer movement from delivery age;
+- retain a recovered-interruption notice for the active hike after later fixes arrive;
+- surface coordinate-free, hike-scoped headless SQLite batch failure as `storage_write_failed`, with one transition haptic; retain a transaction-open failure as unresolved only for the current owner and bind it to that owner's next recovered hike; ignore an expected late callback with no active session;
+- surface an explicit native task failure as GPS unavailable only while that hike expects the task to run, and clear it only after an accepted persisted batch;
+- classify recovery failures by native versus durable source; typed lifecycle, owner, invariant, and compare-and-set conflicts require recorder attention but must not claim failed storage;
+- keep a recorder-attention indicator visible and block new start/planning actions while reconciliation remains unresolved;
+- never let an asynchronous batch refresh cross a pause/resume/recovery location epoch or an owner/hike boundary;
+- classify a rejected initial fix as GPS degradation, not a storage failure;
+- project guided-start permission, service, and position preflight failures as canonical `start_failed` GPS status, and reuse the verified position for trailhead distance;
+- keep lifecycle, pause/finish controls, and operational status visible when statistics are hidden;
+- keep the full headline and compact simultaneous status labels above the calculated recorder/guidance stack on short screens;
+- expose pause/resume, finish, share, map, lock, and statistics controls with accessible names, roles, state, and at least 44-pixel critical targets.
+
+Before release, repeat the recording matrix on Android with TalkBack and iOS with VoiceOver. Verify good, acquiring, 20-second degraded, 60-second unavailable, foreground-only, interrupted recovery, low-space, write-failed, simultaneous failure, paused, and hidden-statistics layouts. A simulator cannot prove force-stop location delivery; report that limit explicitly.

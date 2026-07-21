@@ -49,13 +49,15 @@ export type RecordingLifecycleFailureStage =
   | "finish_intent"
   | "native_stop"
   | "finalize_finish";
+export type RecordingLifecycleCompensationStage = "native_restore" | "durable_rollback";
 
 export class RecordingLifecycleCoordinatorError extends Error {
   constructor(
     public readonly operation: RecordingLifecycleOperation,
     public readonly stage: RecordingLifecycleFailureStage,
     public readonly primaryError: unknown,
-    public readonly compensationError?: unknown
+    public readonly compensationError?: unknown,
+    public readonly compensationStage?: RecordingLifecycleCompensationStage
   ) {
     const compensation = compensationError !== undefined ? " Compensation also failed." : "";
     super(`Unable to ${operation} recording at ${stage}.${compensation}`);
@@ -67,11 +69,47 @@ export class RecordingLifecycleCoordinatorError extends Error {
   }
 }
 
+export class RecordingLifecycleCompensationConflictError extends Error {
+  constructor(public readonly operation: RecordingLifecycleOperation) {
+    super(`The ${operation} operation was unavailable during durable compensation.`);
+    this.name = "RecordingLifecycleCompensationConflictError";
+  }
+}
+
+class StagedCompensationError extends Error {
+  constructor(
+    public readonly stage: RecordingLifecycleCompensationStage,
+    public readonly originalError: unknown
+  ) {
+    super(`Recording lifecycle compensation failed at ${stage}.`);
+    this.name = "StagedCompensationError";
+  }
+}
+
+function coordinatorErrorWithCompensation(
+  operation: RecordingLifecycleOperation,
+  stage: RecordingLifecycleFailureStage,
+  primaryError: unknown,
+  compensationError: unknown
+): RecordingLifecycleCoordinatorError {
+  if (compensationError instanceof StagedCompensationError) {
+    return new RecordingLifecycleCoordinatorError(
+      operation,
+      stage,
+      primaryError,
+      compensationError.originalError,
+      compensationError.stage
+    );
+  }
+  return new RecordingLifecycleCoordinatorError(operation, stage, primaryError, compensationError);
+}
+
 /** True when compensation deliberately leaves the prepared start for recovery. */
 export function startFailureRetainsPreparedIntent(error: unknown): boolean {
   return error instanceof RecordingLifecycleCoordinatorError
     && error.operation === "start"
-    && error.compensationFailed;
+    && error.compensationFailed
+    && !(error.compensationError instanceof RecordingLifecycleCompensationConflictError);
 }
 
 async function requireTaskState(location: LocationTaskController, expectedRunning: boolean): Promise<void> {
@@ -92,13 +130,21 @@ async function failPreparedStart(
   hikeId: string,
   operationId: string
 ): Promise<void> {
-  await restoreTaskState(dependencies.location, false);
-  const failed = await dependencies.repository.failPreparedStart(
-    hikeId,
-    operationId,
-    dependencies.now()
-  );
-  if (!failed) throw new Error("Prepared start operation was unavailable during compensation.");
+  try {
+    await restoreTaskState(dependencies.location, false);
+  } catch (error) {
+    throw new StagedCompensationError("native_restore", error);
+  }
+  try {
+    const failed = await dependencies.repository.failPreparedStart(
+      hikeId,
+      operationId,
+      dependencies.now()
+    );
+    if (!failed) throw new RecordingLifecycleCompensationConflictError("start");
+  } catch (error) {
+    throw new StagedCompensationError("durable_rollback", error);
+  }
 }
 
 /**
@@ -142,7 +188,7 @@ export async function startDurableRecording(
     try {
       await failPreparedStart(dependencies, hikeId, operationId);
     } catch (compensationError) {
-      throw new RecordingLifecycleCoordinatorError("start", "native_start", error, compensationError);
+      throw coordinatorErrorWithCompensation("start", "native_start", error, compensationError);
     }
     throw new RecordingLifecycleCoordinatorError("start", "native_start", error);
   }
@@ -160,7 +206,7 @@ export async function startDurableRecording(
     try {
       await failPreparedStart(dependencies, hikeId, operationId);
     } catch (compensationError) {
-      throw new RecordingLifecycleCoordinatorError("start", "confirm_start", error, compensationError);
+      throw coordinatorErrorWithCompensation("start", "confirm_start", error, compensationError);
     }
     throw new RecordingLifecycleCoordinatorError("start", "confirm_start", error);
   }
@@ -170,9 +216,17 @@ async function cancelFinishAndRestoreTask(
   dependencies: RecordingLifecycleCoordinatorDependencies,
   intent: RecordingFinishIntent
 ): Promise<void> {
-  await restoreTaskState(dependencies.location, intent.priorLifecycle === "recording");
-  const cancelled = await dependencies.repository.cancelRecordingFinish(intent, dependencies.now());
-  if (!cancelled) throw new Error("Finish intent was unavailable during compensation.");
+  try {
+    await restoreTaskState(dependencies.location, intent.priorLifecycle === "recording");
+  } catch (error) {
+    throw new StagedCompensationError("native_restore", error);
+  }
+  try {
+    const cancelled = await dependencies.repository.cancelRecordingFinish(intent, dependencies.now());
+    if (!cancelled) throw new RecordingLifecycleCompensationConflictError("finish");
+  } catch (error) {
+    throw new StagedCompensationError("durable_rollback", error);
+  }
 }
 
 /** Finish intent commits before task shutdown; completion and session removal commit together. */
@@ -198,7 +252,7 @@ export async function finishDurableRecording(
     try {
       await cancelFinishAndRestoreTask(dependencies, intent);
     } catch (compensationError) {
-      throw new RecordingLifecycleCoordinatorError("finish", "native_stop", error, compensationError);
+      throw coordinatorErrorWithCompensation("finish", "native_stop", error, compensationError);
     }
     throw new RecordingLifecycleCoordinatorError("finish", "native_stop", error);
   }
@@ -215,7 +269,7 @@ export async function finishDurableRecording(
     try {
       await cancelFinishAndRestoreTask(dependencies, intent);
     } catch (compensationError) {
-      throw new RecordingLifecycleCoordinatorError("finish", "finalize_finish", error, compensationError);
+      throw coordinatorErrorWithCompensation("finish", "finalize_finish", error, compensationError);
     }
     throw new RecordingLifecycleCoordinatorError("finish", "finalize_finish", error);
   }

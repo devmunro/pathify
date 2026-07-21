@@ -28,4 +28,7 @@ export const backgroundLocation: BackgroundLocationAdapter = {
   subscribe(): LocationUpdateSubscription {
     return { remove: () => undefined };
   },
+  subscribeOperational(): LocationUpdateSubscription {
+    return { remove: () => undefined };
+  },
 };

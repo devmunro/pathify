@@ -8,6 +8,7 @@ import type {
 import {
   recoverDurableRecording,
   RecordingRecoveryCoordinatorError,
+  RecordingRecoveryStateConflictError,
   type RecordingRecoveryDependencies,
 } from "@/utils/recording/recordingRecoveryCoordinator";
 
@@ -82,6 +83,7 @@ function createRecoveredRecording(
     sequenceGapHighWater: sequenceGapDetected ? 3 : null,
     sequenceGapFingerprint: sequenceGapDetected ? "v1:session-existing:3" : null,
     sequenceGapDetected,
+    hasInterruptionHistory: false,
   };
 }
 
@@ -281,6 +283,29 @@ describe("durable recorder recovery coordinator", () => {
     expect(harness.getRunning()).toBe(false);
   });
 
+  it("retains a durable reload failure alongside a native restart failure", async () => {
+    const harness = createHarness({ running: false, failure: "start" });
+    let recoveryCalls = 0;
+    const recoverActiveRecording = harness.dependencies.repository.recoverActiveRecording;
+    harness.dependencies.repository.recoverActiveRecording = async (options) => {
+      recoveryCalls += 1;
+      if (recoveryCalls === 3) {
+        harness.calls.push("db:recover");
+        throw new Error("reload failed");
+      }
+      return recoverActiveRecording(options);
+    };
+
+    const failure = await recoverDurableRecording(harness.dependencies).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      stage: "restart_task",
+      primarySource: "native",
+      compensationSource: "durable",
+      compensationFailed: true,
+    });
+  });
+
   it("normalizes an unexpectedly running Paused task before projection", async () => {
     const harness = createHarness({ lifecycle: "paused", running: true });
 
@@ -316,6 +341,23 @@ describe("durable recorder recovery coordinator", () => {
       hikeId: "hike-1",
     });
     expect(harness.calls).toEqual(["db:recover", "native:query:false", "db:fail-start"]);
+  });
+
+  it("types a missing pending start as a durable recovery conflict", async () => {
+    const pending: PendingRecordingOperation = {
+      id: "start-operation", type: "start", eventId: "start-event", requestedAt: "2026-07-12T09:00:00.000Z",
+    };
+    const harness = createHarness({ lifecycle: "preparing", pendingOperation: pending, running: false });
+    harness.dependencies.repository.failPreparedStart = async () => {
+      harness.calls.push("db:fail-start");
+      return false;
+    };
+
+    const failure = await recoverDurableRecording(harness.dependencies).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ stage: "reconcile_start", primarySource: "durable" });
+    expect((failure as RecordingRecoveryCoordinatorError).primaryError)
+      .toBeInstanceOf(RecordingRecoveryStateConflictError);
   });
 
   it("stops the native task and fails the stable start intent when confirmation cannot commit", async () => {
@@ -365,6 +407,7 @@ describe("durable recorder recovery coordinator", () => {
 
     await expect(recoverDurableRecording(harness.dependencies)).rejects.toMatchObject({
       stage: "reconcile_finish",
+      primarySource: "durable",
     });
     expect(harness.calls).toEqual([
       "db:recover", "native:query:true", "native:stop", "native:query:false", "db:finalize-finish",

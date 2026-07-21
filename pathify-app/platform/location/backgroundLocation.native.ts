@@ -8,6 +8,7 @@ import { RecordingRepository } from "@/utils/database/recordingRepository";
 
 import type {
   BackgroundLocationAdapter,
+  BackgroundLocationOperationalEvent,
   LocationUpdateSubscription,
   TrackingCoordinate,
   TrackingPermission,
@@ -20,6 +21,7 @@ import {
 
 export const BACKGROUND_LOCATION_TASK = "pathify-background-location-v1";
 const LOCATION_UPDATE_EVENT = "pathify-background-location-update-v1";
+const LOCATION_OPERATIONAL_EVENT = "pathify-background-location-operational-v1";
 
 // This module is imported by the app root, not by a component lifecycle. Expo
 // may launch the JS bundle solely to execute this task while no view is mounted.
@@ -27,6 +29,7 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
   TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     if (error) {
       logger.error("Background location task failed");
+      DeviceEventEmitter.emit(LOCATION_OPERATIONAL_EVENT, { type: "location_task_failed" });
       return;
     }
 
@@ -40,6 +43,7 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
           return new RecordingRepository(database).persistActiveLocationBatch(points);
         },
         emitAccepted: (coordinate) => DeviceEventEmitter.emit(LOCATION_UPDATE_EVENT, coordinate),
+        emitOperational: (event) => DeviceEventEmitter.emit(LOCATION_OPERATIONAL_EVENT, event),
         receivedAt: () => new Date().toISOString(),
       });
     } catch (persistenceError) {
@@ -103,5 +107,10 @@ export const backgroundLocation: BackgroundLocationAdapter = {
 
   subscribe(listener: (coordinate: TrackingCoordinate) => void): LocationUpdateSubscription {
     return DeviceEventEmitter.addListener(LOCATION_UPDATE_EVENT, listener);
+  },
+  subscribeOperational(
+    listener: (event: BackgroundLocationOperationalEvent) => void
+  ): LocationUpdateSubscription {
+    return DeviceEventEmitter.addListener(LOCATION_OPERATIONAL_EVENT, listener);
   },
 };

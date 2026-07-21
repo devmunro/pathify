@@ -1,6 +1,11 @@
-import type { ObservedPointInput, PersistedObservedPoint } from "@/utils/database/recordingRepository";
+import {
+  ActiveLocationBatchPersistenceError,
+  MissingActiveRecordingSessionError,
+  type ObservedPointInput,
+  type PersistedObservedPoint,
+} from "@/utils/database/recordingRepository";
 
-import type { TrackingCoordinate } from "./backgroundLocation";
+import type { BackgroundLocationOperationalEvent, TrackingCoordinate } from "./backgroundLocation";
 
 export type DeliveredLocation = {
   coords: {
@@ -18,6 +23,7 @@ export type DeliveredLocation = {
 export type HeadlessLocationTaskDependencies = {
   persistBatch(points: readonly ObservedPointInput[]): Promise<readonly PersistedObservedPoint[]>;
   emitAccepted(coordinate: TrackingCoordinate): void;
+  emitOperational(event: BackgroundLocationOperationalEvent): void;
   receivedAt(): string;
 };
 
@@ -102,10 +108,35 @@ export async function handleHeadlessLocationBatch(
 
   const receivedAt = dependencies.receivedAt();
   const normalized = locations.map((location) => normalizeDeliveredLocation(location, receivedAt));
-  const persisted = await dependencies.persistBatch(normalized.map(({ point }) => point));
-  if (persisted.length !== locations.length) {
-    throw new IncompleteLocationBatchPersistenceError(locations.length, persisted.length);
+  let persisted: readonly PersistedObservedPoint[] = [];
+  try {
+    persisted = await dependencies.persistBatch(normalized.map(({ point }) => point));
+    if (persisted.length !== locations.length) {
+      throw new IncompleteLocationBatchPersistenceError(locations.length, persisted.length);
+    }
+  } catch (error) {
+    // A late callback after durable completion has no active session and is not
+    // evidence that storage itself failed.
+    if (error instanceof MissingActiveRecordingSessionError) throw error;
+    const attempted = persisted.at(0);
+    dependencies.emitOperational({
+      type: "storage_write_failed",
+      hikeId: error instanceof ActiveLocationBatchPersistenceError
+        ? error.hikeId
+        : attempted?.hikeId ?? null,
+      deviceSessionId: error instanceof ActiveLocationBatchPersistenceError
+        ? error.deviceSessionId
+        : attempted?.deviceSessionId ?? null,
+    });
+    throw error;
   }
+  const firstPersisted = persisted[0];
+  dependencies.emitOperational({
+    type: "batch_persisted",
+    hikeId: firstPersisted.hikeId,
+    deviceSessionId: firstPersisted.deviceSessionId,
+    acceptedCount: persisted.filter((point) => point.accepted).length,
+  });
 
   let emittedCount = 0;
   for (const [index, { coordinate }] of normalized.entries()) {

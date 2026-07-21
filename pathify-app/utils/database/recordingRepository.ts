@@ -269,6 +269,7 @@ export type RecoveredRecording = LocalHikeSnapshot & {
   sequenceGapHighWater: number | null;
   sequenceGapFingerprint: string | null;
   sequenceGapDetected: boolean;
+  hasInterruptionHistory: boolean;
 };
 
 export type RecordingRecoveryOptions = {
@@ -341,6 +342,17 @@ export class ActiveRecordingRecoveryConflictError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ActiveRecordingRecoveryConflictError";
+  }
+}
+
+export class ActiveLocationBatchPersistenceError extends Error {
+  constructor(
+    public readonly hikeId: string,
+    public readonly deviceSessionId: string,
+    public readonly originalError: unknown
+  ) {
+    super(originalError instanceof Error ? originalError.message : "Active location batch persistence failed.");
+    this.name = "ActiveLocationBatchPersistenceError";
   }
 }
 
@@ -826,6 +838,7 @@ export class RecordingRepository {
       sequenceGapHighWater: number | null;
       sequenceGapFingerprint: string | null;
       sequenceGapDetected: boolean;
+      hasInterruptionHistory: boolean;
     } | null = null;
 
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
@@ -957,6 +970,7 @@ export class RecordingRepository {
         .reduce<number | null>((highest, value) => highest === null ? value : Math.max(highest, value), null);
       const sequenceGapDetected = sequenceGapHighWater !== null
         && (acknowledgedSequenceGapHighWater === null || sequenceGapHighWater > acknowledgedSequenceGapHighWater);
+      const hasInterruptionHistory = recoveryEvents.some((event) => event.event_type === "interrupted");
       const metricAccumulator = pointRows
         .map(toPointDto)
         .map(toMetricPoint)
@@ -1039,6 +1053,7 @@ export class RecordingRepository {
         sequenceGapHighWater,
         sequenceGapFingerprint,
         sequenceGapDetected,
+        hasInterruptionHistory,
       };
     });
 
@@ -1053,6 +1068,7 @@ export class RecordingRepository {
       sequenceGapHighWater: number | null;
       sequenceGapFingerprint: string | null;
       sequenceGapDetected: boolean;
+      hasInterruptionHistory: boolean;
     };
     const { snapshot, ...recoveryFields } = stableCheckpoint;
     return { ...snapshot, ...recoveryFields };
@@ -1099,80 +1115,99 @@ export class RecordingRepository {
     if (points.length === 0) return [];
 
     const persisted: PersistedObservedPoint[] = [];
-    await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      const session = await this.getActiveSession(transaction);
-      if (!session) throw new MissingActiveRecordingSessionError();
-      const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
-        session.hikeId
-      );
-      if (!hike) throw new MissingActiveHikeError(session.hikeId);
-      let metricAccumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
-        && session.metricAccumulator
-        ? session.metricAccumulator
-        : await rebuildMetricAccumulator(transaction, session.hikeId);
-
-      for (const point of points) {
-        const sequence = session.nextSequence++;
-        const validation = validationForDeliveredPoint(point, session, hike.lifecycle);
-        if (validation.startsNewSegment) {
-          session.segmentId = `${session.deviceSessionId}:gap:${sequence}`;
-        }
-        const saved: PersistedObservedPoint = {
-          ...point,
+    const attemptedIdentity: {
+      current: { hikeId: string; deviceSessionId: string } | null;
+    } = { current: null };
+    try {
+      await this.database.withExclusiveTransactionAsync(async (transaction) => {
+        const session = await this.getActiveSession(transaction);
+        if (!session) throw new MissingActiveRecordingSessionError();
+        attemptedIdentity.current = {
           hikeId: session.hikeId,
           deviceSessionId: session.deviceSessionId,
-          segmentId: session.segmentId,
-          sequence,
-          accepted: validation.accepted,
-          rejectionReason: validation.rejectionReason,
-          processingVersion: validation.processingVersion,
         };
-        metricAccumulator = accumulateMetricPoint(metricAccumulator, toMetricPointFromPersisted(saved));
-        await insertObservedPointAndOutbox(transaction, saved);
-        persisted.push(saved);
-        updateSessionObservationState(session, saved);
-      }
+        const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
+          "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+          session.hikeId
+        );
+        if (!hike) throw new MissingActiveHikeError(session.hikeId);
+        let metricAccumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
+          && session.metricAccumulator
+          ? session.metricAccumulator
+          : await rebuildMetricAccumulator(transaction, session.hikeId);
 
-      const last = persisted.at(-1);
-      if (!last) return;
-      session.metricProcessorVersion = METRIC_PROCESSOR_VERSION;
-      session.metricAccumulator = metricAccumulator;
-      const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
-        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
-        last.hikeId
-      );
-      const duration = calculateDurationMetrics(
-        eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at })),
-        last.receivedAt
-      );
-      await transaction.runAsync(
-        `UPDATE hike_summaries SET
+        for (const point of points) {
+          const sequence = session.nextSequence++;
+          const validation = validationForDeliveredPoint(point, session, hike.lifecycle);
+          if (validation.startsNewSegment) {
+            session.segmentId = `${session.deviceSessionId}:gap:${sequence}`;
+          }
+          const saved: PersistedObservedPoint = {
+            ...point,
+            hikeId: session.hikeId,
+            deviceSessionId: session.deviceSessionId,
+            segmentId: session.segmentId,
+            sequence,
+            accepted: validation.accepted,
+            rejectionReason: validation.rejectionReason,
+            processingVersion: validation.processingVersion,
+          };
+          metricAccumulator = accumulateMetricPoint(metricAccumulator, toMetricPointFromPersisted(saved));
+          await insertObservedPointAndOutbox(transaction, saved);
+          persisted.push(saved);
+          updateSessionObservationState(session, saved);
+        }
+
+        const last = persisted.at(-1);
+        if (!last) return;
+        session.metricProcessorVersion = METRIC_PROCESSOR_VERSION;
+        session.metricAccumulator = metricAccumulator;
+        const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
+          "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+          last.hikeId
+        );
+        const duration = calculateDurationMetrics(
+          eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at })),
+          last.receivedAt
+        );
+        await transaction.runAsync(
+          `UPDATE hike_summaries SET
           distance_m = ?, elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?,
           elevation_gain_m = ?, elevation_loss_m = ?, highest_altitude_m = ?, lowest_altitude_m = ?,
           point_count = ?, metric_state = 'provisional', metric_version_json = ?, updated_at = ?
          WHERE hike_id = ?`,
-        metricAccumulator.distanceM,
-        duration.elapsedTimeS,
-        duration.movingTimeS,
-        duration.pausedTimeS,
-        metricAccumulator.elevationGainM,
-        metricAccumulator.elevationLossM,
-        metricAccumulator.highestAltitudeM,
-        metricAccumulator.lowestAltitudeM,
-        metricAccumulator.pointCount,
-        JSON.stringify(metricVersion(last.receivedAt, metricAccumulator.lastAcceptedSequence)),
-        last.receivedAt,
-        last.hikeId
-      );
-      await transaction.runAsync(
-        "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
-        last.sequence,
-        last.receivedAt,
-        last.hikeId
-      );
-      await writeActiveSession(transaction, session, last.receivedAt);
-    });
+          metricAccumulator.distanceM,
+          duration.elapsedTimeS,
+          duration.movingTimeS,
+          duration.pausedTimeS,
+          metricAccumulator.elevationGainM,
+          metricAccumulator.elevationLossM,
+          metricAccumulator.highestAltitudeM,
+          metricAccumulator.lowestAltitudeM,
+          metricAccumulator.pointCount,
+          JSON.stringify(metricVersion(last.receivedAt, metricAccumulator.lastAcceptedSequence)),
+          last.receivedAt,
+          last.hikeId
+        );
+        await transaction.runAsync(
+          "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+          last.sequence,
+          last.receivedAt,
+          last.hikeId
+        );
+        await writeActiveSession(transaction, session, last.receivedAt);
+      });
+    } catch (error) {
+      const identity = attemptedIdentity.current;
+      if (identity) {
+        throw new ActiveLocationBatchPersistenceError(
+          identity.hikeId,
+          identity.deviceSessionId,
+          error
+        );
+      }
+      throw error;
+    }
 
     return persisted;
   }

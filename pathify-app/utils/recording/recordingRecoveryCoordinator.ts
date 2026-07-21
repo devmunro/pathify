@@ -55,13 +55,22 @@ export type RecordingRecoveryFailureStage =
   | "mark_interrupted"
   | "restart_task"
   | "resume_durable";
+export type RecordingRecoveryFailureSource = "native" | "durable";
+
+function defaultFailureSource(stage: RecordingRecoveryFailureStage): RecordingRecoveryFailureSource {
+  return ["query_task", "stop_orphan_task", "stop_paused_task", "restart_task"].includes(stage)
+    ? "native"
+    : "durable";
+}
 
 export class RecordingRecoveryCoordinatorError extends Error {
   constructor(
     public readonly stage: RecordingRecoveryFailureStage,
     public readonly primaryError: unknown,
     public readonly fallbackRecording?: RecoveredRecording,
-    public readonly compensationError?: unknown
+    public readonly compensationError?: unknown,
+    public readonly primarySource: RecordingRecoveryFailureSource = defaultFailureSource(stage),
+    public readonly compensationSource?: RecordingRecoveryFailureSource
   ) {
     const compensation = compensationError !== undefined ? " Compensation also failed." : "";
     super(`Unable to reconcile the recorder at ${stage}.${compensation}`);
@@ -70,6 +79,13 @@ export class RecordingRecoveryCoordinatorError extends Error {
 
   get compensationFailed(): boolean {
     return this.compensationError !== undefined;
+  }
+}
+
+export class RecordingRecoveryStateConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RecordingRecoveryStateConflictError";
   }
 }
 
@@ -94,7 +110,9 @@ function interruptionBoundary(recording: RecoveredRecording, recoveredAt: string
     && intervalStartedAtMs <= recoveredAtMs
     && (!Number.isFinite(startedAtMs) || intervalStartedAtMs >= startedAtMs);
   if (!validInterval) {
-    throw new Error("Recovery has no valid durable start for the current recording interval.");
+    throw new RecordingRecoveryStateConflictError(
+      "Recovery has no valid durable start for the current recording interval."
+    );
   }
 
   const currentSegmentReceiptMs = Date.parse(recording.lastCurrentSegmentReceivedAt ?? "");
@@ -111,7 +129,9 @@ function requireActiveRecording(
   expectedLifecycle: "recording" | "paused" | "interrupted"
 ): RecoveredRecording {
   if (!recording || recording.hike.lifecycle !== expectedLifecycle) {
-    throw new Error(`Recovery expected ${expectedLifecycle}, but no matching durable hike was found.`);
+    throw new RecordingRecoveryStateConflictError(
+      `Recovery expected ${expectedLifecycle}, but no matching durable hike was found.`
+    );
   }
   return recording;
 }
@@ -179,7 +199,11 @@ export async function recoverDurableRecording(
           pending.id,
           dependencies.now()
         );
-        if (!failed) throw new Error("Prepared start operation was unavailable during recovery.");
+        if (!failed) {
+          throw new RecordingRecoveryStateConflictError(
+            "Prepared start operation was unavailable during recovery."
+          );
+        }
         return { kind: "start_failed", hikeId: recording.hike.client_hike_id };
       } catch (error) {
         throw new RecordingRecoveryCoordinatorError("reconcile_start", error, recording);
@@ -197,21 +221,44 @@ export async function recoverDurableRecording(
     } catch (error) {
       try {
         await stopAndVerify(dependencies.location);
-        const failed = await dependencies.repository.failPreparedStart(
-          recording.hike.client_hike_id,
-          pending.id,
-          dependencies.now()
-        );
-        if (!failed) throw new Error("Prepared start operation was unavailable during recovery compensation.");
       } catch (compensationError) {
         throw new RecordingRecoveryCoordinatorError(
           "reconcile_start",
           error,
           recording,
-          compensationError
+          compensationError,
+          "durable",
+          "native"
         );
       }
-      throw new RecordingRecoveryCoordinatorError("reconcile_start", error);
+      try {
+        const failed = await dependencies.repository.failPreparedStart(
+          recording.hike.client_hike_id,
+          pending.id,
+          dependencies.now()
+        );
+        if (!failed) {
+          throw new RecordingRecoveryStateConflictError(
+            "Prepared start operation was unavailable during recovery compensation."
+          );
+        }
+      } catch (compensationError) {
+        throw new RecordingRecoveryCoordinatorError(
+          "reconcile_start",
+          error,
+          recording,
+          compensationError,
+          "durable",
+          "durable"
+        );
+      }
+      throw new RecordingRecoveryCoordinatorError(
+        "reconcile_start",
+        error,
+        undefined,
+        undefined,
+        "durable"
+      );
     }
     try {
       const confirmed = requireActiveRecording(await reload(), "recording");
@@ -225,6 +272,16 @@ export async function recoverDurableRecording(
     try {
       if (taskRunning) await stopAndVerify(dependencies.location);
       else await requireTaskState(dependencies.location, false);
+    } catch (error) {
+      throw new RecordingRecoveryCoordinatorError(
+        "reconcile_finish",
+        error,
+        undefined,
+        undefined,
+        "native"
+      );
+    }
+    try {
       const hikeId = await dependencies.repository.finalizeRecordingFinish({
         hikeId: recording.hike.client_hike_id,
         operationId: pending.id,
@@ -234,14 +291,20 @@ export async function recoverDurableRecording(
       });
       return { kind: "completed", hikeId };
     } catch (error) {
-      throw new RecordingRecoveryCoordinatorError("reconcile_finish", error);
+      throw new RecordingRecoveryCoordinatorError(
+        "reconcile_finish",
+        error,
+        undefined,
+        undefined,
+        "durable"
+      );
     }
   }
 
   if (recording.hike.lifecycle === "preparing") {
     throw new RecordingRecoveryCoordinatorError(
       "load_checkpoint",
-      new Error("Preparing recovery has no pending start operation."),
+      new RecordingRecoveryStateConflictError("Preparing recovery has no pending start operation."),
       recording
     );
   }
@@ -280,7 +343,11 @@ export async function recoverDurableRecording(
             : {}),
         },
       });
-      if (!applied) throw new Error("The active recovery session disappeared before interruption commit.");
+      if (!applied) {
+        throw new RecordingRecoveryStateConflictError(
+          "The active recovery session disappeared before interruption commit."
+        );
+      }
     } catch (error) {
       throw new RecordingRecoveryCoordinatorError("mark_interrupted", error);
     }
@@ -296,7 +363,9 @@ export async function recoverDurableRecording(
             "load_checkpoint",
             error,
             undefined,
-            compensationError
+            compensationError,
+            "durable",
+            "native"
           );
         }
         taskRunning = false;
@@ -318,8 +387,15 @@ export async function recoverDurableRecording(
       let fallback: RecoveredRecording | undefined;
       try {
         fallback = requireActiveRecording(await reload(), "interrupted");
-      } catch {
-        fallback = undefined;
+      } catch (compensationError) {
+        throw new RecordingRecoveryCoordinatorError(
+          "restart_task",
+          error,
+          undefined,
+          compensationError,
+          "native",
+          "durable"
+        );
       }
       throw new RecordingRecoveryCoordinatorError("restart_task", error, fallback);
     }
@@ -339,12 +415,30 @@ export async function recoverDurableRecording(
   } catch (error) {
     try {
       await stopAndVerify(dependencies.location);
-      const fallback = requireActiveRecording(await reload(), "interrupted");
-      throw new RecordingRecoveryCoordinatorError("resume_durable", error, fallback);
     } catch (compensationError) {
-      if (compensationError instanceof RecordingRecoveryCoordinatorError) throw compensationError;
-      throw new RecordingRecoveryCoordinatorError("resume_durable", error, undefined, compensationError);
+      throw new RecordingRecoveryCoordinatorError(
+        "resume_durable",
+        error,
+        undefined,
+        compensationError,
+        "durable",
+        "native"
+      );
     }
+    let fallback: RecoveredRecording;
+    try {
+      fallback = requireActiveRecording(await reload(), "interrupted");
+    } catch (compensationError) {
+      throw new RecordingRecoveryCoordinatorError(
+        "resume_durable",
+        error,
+        undefined,
+        compensationError,
+        "durable",
+        "durable"
+      );
+    }
+    throw new RecordingRecoveryCoordinatorError("resume_durable", error, fallback);
   }
   try {
     const resumed = requireActiveRecording(await reload(), "recording");

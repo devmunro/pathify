@@ -4,6 +4,15 @@ export type GpsStatus = "unknown" | "acquiring" | "good" | "degraded" | "unavail
 export type ConnectivityStatus = "unknown" | "online" | "offline" | "syncing" | "backoff";
 export type StorageHealth = "unknown" | "healthy" | "low_space" | "write_failed" | "unavailable";
 export type ShareStatus = "disabled" | "starting" | "active" | "ending" | "ended" | "revoked" | "expired" | "error";
+export type BackgroundTrackingStatus = "unknown" | "available" | "foreground_only";
+
+export type RecordingGpsTelemetry = {
+  /** Accuracy of the last accepted point, never a rejected raw observation. */
+  horizontalAccuracyM: number | null;
+  /** Receipt time of the last accepted point. */
+  receivedAt: string | null;
+  backgroundTracking: BackgroundTrackingStatus;
+};
 
 export type RecordingOperationalState = {
   gps: GpsStatus;
@@ -89,4 +98,38 @@ export function projectRecordingState(
     lifecycle: durableLifecycle ?? transientLifecycle,
     operational,
   };
+}
+
+export const GPS_DEGRADED_AFTER_MS = 20_000;
+export const GPS_UNAVAILABLE_AFTER_MS = 60_000;
+
+/**
+ * Ages only an otherwise usable recording fix. Explicit permission and device
+ * failures always win, while paused/non-recording lifecycles retain their
+ * reported operational state.
+ */
+export function projectGpsStatus(
+  reported: GpsStatus,
+  lifecycle: HikeLifecycle,
+  lastReliableFixReceivedAt: string | null,
+  recordingStartedAt: string | null,
+  nowMs: number
+): GpsStatus {
+  if (lifecycle !== "recording" || reported === "permission_denied" || reported === "unavailable") {
+    return reported;
+  }
+
+  const fixMs = lastReliableFixReceivedAt === null ? Number.NaN : Date.parse(lastReliableFixReceivedAt);
+  const hasReliableFix = Number.isFinite(fixMs);
+  const startedAtMs = recordingStartedAt === null ? Number.NaN : Date.parse(recordingStartedAt);
+  const freshnessReferenceMs = hasReliableFix ? fixMs : startedAtMs;
+  if (!Number.isFinite(freshnessReferenceMs) || !Number.isFinite(nowMs)) {
+    return reported === "good" ? "degraded" : reported;
+  }
+
+  const ageMs = Math.max(0, nowMs - freshnessReferenceMs);
+  if (ageMs >= GPS_UNAVAILABLE_AFTER_MS) return "unavailable";
+  if (ageMs >= GPS_DEGRADED_AFTER_MS) return "degraded";
+  if (!hasReliableFix) return reported === "degraded" ? "degraded" : "acquiring";
+  return reported;
 }

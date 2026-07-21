@@ -8,6 +8,7 @@ import type {
 } from "@/utils/database/recordingRepository";
 import {
   finishDurableRecording,
+  RecordingLifecycleCompensationConflictError,
   RecordingLifecycleCoordinatorError,
   startDurableRecording,
   startFailureRetainsPreparedIntent,
@@ -188,9 +189,51 @@ describe("recording lifecycle coordinator", () => {
       .catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(RecordingLifecycleCoordinatorError);
-    expect(failure).toMatchObject({ stage: "confirm_start", compensationFailed: true });
+    expect(failure).toMatchObject({
+      stage: "confirm_start",
+      compensationFailed: true,
+      compensationStage: "durable_rollback",
+    });
     expect(startFailureRetainsPreparedIntent(failure)).toBe(true);
     expect(harness.isRunning()).toBe(false);
+  });
+
+  it("identifies native restoration failures during start compensation", async () => {
+    const harness = createHarness({ failure: "native_stop" });
+    harness.dependencies.repository.confirmPreparedStart = async () => {
+      harness.calls.push("db:confirm");
+      throw new Error("confirm failed");
+    };
+
+    const failure = await startDurableRecording(harness.dependencies, harness.startRequest)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(RecordingLifecycleCoordinatorError);
+    expect(failure).toMatchObject({
+      stage: "confirm_start",
+      compensationFailed: true,
+      compensationStage: "native_restore",
+    });
+    expect(harness.calls).not.toContain("db:fail-start");
+  });
+
+  it("types a missing prepared operation as a durable compensation conflict", async () => {
+    const harness = createHarness({ failure: "confirm" });
+    harness.dependencies.repository.failPreparedStart = async () => {
+      harness.calls.push("db:fail-start");
+      return false;
+    };
+
+    const failure = await startDurableRecording(harness.dependencies, harness.startRequest)
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      stage: "confirm_start",
+      compensationStage: "durable_rollback",
+    });
+    expect((failure as RecordingLifecycleCoordinatorError).compensationError)
+      .toBeInstanceOf(RecordingLifecycleCompensationConflictError);
+    expect(startFailureRetainsPreparedIntent(failure)).toBe(false);
   });
 
   it("does not retain Preparing after successful start compensation", () => {
@@ -278,6 +321,47 @@ describe("recording lifecycle coordinator", () => {
 
     const failure = await finishDurableRecording(harness.dependencies).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RecordingLifecycleCoordinatorError);
-    expect(failure).toMatchObject({ stage: "finalize_finish", compensationFailed: true });
+    expect(failure).toMatchObject({
+      stage: "finalize_finish",
+      compensationFailed: true,
+      compensationStage: "durable_rollback",
+    });
+  });
+
+  it("identifies native restoration failures during finish compensation", async () => {
+    const harness = createHarness({ failure: "native_start" });
+    harness.setRunning(true);
+    harness.dependencies.repository.finalizeRecordingFinish = async () => {
+      harness.calls.push("db:finalize");
+      throw new Error("finalize failed");
+    };
+
+    const failure = await finishDurableRecording(harness.dependencies).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(RecordingLifecycleCoordinatorError);
+    expect(failure).toMatchObject({
+      stage: "finalize_finish",
+      compensationFailed: true,
+      compensationStage: "native_restore",
+    });
+    expect(harness.calls).not.toContain("db:cancel-finish");
+  });
+
+  it("types a missing finish intent as a durable compensation conflict", async () => {
+    const harness = createHarness({ failure: "finalize" });
+    harness.setRunning(true);
+    harness.dependencies.repository.cancelRecordingFinish = async () => {
+      harness.calls.push("db:cancel-finish");
+      return false;
+    };
+
+    const failure = await finishDurableRecording(harness.dependencies).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      stage: "finalize_finish",
+      compensationStage: "durable_rollback",
+    });
+    expect((failure as RecordingLifecycleCoordinatorError).compensationError)
+      .toBeInstanceOf(RecordingLifecycleCompensationConflictError);
   });
 });

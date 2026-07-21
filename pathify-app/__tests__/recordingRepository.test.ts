@@ -1,5 +1,6 @@
 import { LOCAL_DATABASE_MIGRATIONS } from "@/utils/database/schema";
 import {
+  ActiveLocationBatchPersistenceError,
   createLocalPointId,
   LifecycleTransitionConflictError,
   MissingActiveRecordingSessionError,
@@ -451,7 +452,12 @@ describe("PATH-014 recorder schema", () => {
       headingDegrees: null,
     });
 
-    await expect(repository.persistActiveLocationBatch([point(1), point(2)])).rejects.toThrow("simulated storage failure");
+    await expect(repository.persistActiveLocationBatch([point(1), point(2)])).rejects.toMatchObject({
+      name: ActiveLocationBatchPersistenceError.name,
+      message: "simulated storage failure",
+      hikeId: "hike-1",
+      deviceSessionId: "session-1",
+    });
 
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"))).toHaveLength(0);
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(0);
@@ -829,6 +835,7 @@ describe("PATH-014 recorder schema", () => {
 
     expect(recovery?.session.nextSequence).toBe(4);
     expect(recovery?.sequenceGapDetected).toBe(false);
+    expect(recovery?.hasInterruptionHistory).toBe(true);
   });
 
   it("does not let a prior acknowledged boundary hide a later sequence loss", async () => {

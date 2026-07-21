@@ -7,15 +7,27 @@ import { backgroundLocation, type TrackingCoordinate } from "../platform/locatio
 import type { HikeDTO, HikeLifecycle, PointDTO } from "../types/contracts/v1";
 import {
   initialRecordingState,
+  projectGpsStatus,
   projectRecordingState,
   updateOperationalState as updateOperationalRecordingState,
+  type BackgroundTrackingStatus,
+  type RecordingGpsTelemetry,
   type RecordingOperationalState,
   type RecordingState,
 } from "../types/recordingState";
 import { initializeLocalDatabase } from "../utils/database";
 import { getRecordingRepository } from "../utils/database/recordingDatabase";
 import {
+  ActiveRecordingRecoveryConflictError,
+  ActiveRecordingOperationConflictError,
+  InvalidPauseResumeTransitionError,
+  LifecycleTransitionConflictError,
   LOCAL_DRAFT_RETENTION_DAYS,
+  MissingActiveHikeError,
+  MissingActiveRecordingSessionError,
+  PendingCompletionReviewConflictError,
+  RecordingOperationMismatchError,
+  RejectedInitialLocationError,
   type LocalHikeSnapshot,
 } from "../utils/database/recordingRepository";
 import { logger } from "../utils/logger";
@@ -27,6 +39,7 @@ import {
 } from "../utils/recording/pauseResumeCoordinator";
 import {
   finishDurableRecording,
+  RecordingLifecycleCompensationConflictError,
   RecordingLifecycleCoordinatorError,
   startDurableRecording,
   startFailureRetainsPreparedIntent,
@@ -34,12 +47,14 @@ import {
 import {
   recoverDurableRecording,
   RecordingRecoveryCoordinatorError,
+  RecordingRecoveryStateConflictError,
 } from "../utils/recording/recordingRecoveryCoordinator";
 import { syncManager } from "../utils/syncManager";
 import { useAuth } from "./AuthContext";
 
 interface HikeContextType {
   isRecorderHydrating: boolean;
+  recorderRecoveryIssue: string | null;
   recoveredCompletionId: string | null;
   isRecording: boolean;
   isPaused: boolean;
@@ -51,29 +66,59 @@ interface HikeContextType {
   isLocked: boolean;
   setIsLocked: (locked: boolean) => void;
   startRecording: () => Promise<boolean>;
-  pauseRecording: () => Promise<void>;
-  resumeRecording: () => Promise<void>;
+  pauseRecording: () => Promise<boolean>;
+  resumeRecording: () => Promise<boolean>;
   finishRecording: () => Promise<{ hikeId: string } | null>;
   acknowledgeCompletionReview: (hikeId: string) => Promise<boolean>;
   lastUpdateTime: number;
   recordingState: RecordingState;
-  gpsTelemetry: {
-    horizontalAccuracyM: number | null;
-    receivedAt: string | null;
-  };
+  gpsTelemetry: RecordingGpsTelemetry;
+  hasInterruptionNotice: boolean;
   recordingHike: HikeDTO | null;
   recordingPoints: PointDTO[];
   updateOperationalState: (update: Partial<RecordingOperationalState>) => void;
+  reportStartPreflightFailure: (gps: "permission_denied" | "unavailable") => void;
 }
 
 const HikeContext = createContext<HikeContextType | undefined>(undefined);
 const ACTIVE_LIFECYCLES: readonly HikeLifecycle[] = ["recording", "paused", "interrupted"];
 const UNAUTHENTICATED_OWNER = "__unauthenticated__";
+const RECORDER_RECOVERY_ISSUE = "Recorder recovery needs attention. Pathify could not safely reconcile the recorder.";
 
 type OwnerScope = Readonly<{ ownerId: string; generation: number }>;
+type InterruptionNotice = Readonly<{ scope: OwnerScope; hikeId: string }>;
+type StorageFailureProvenance = Readonly<{ scope: OwnerScope; hikeId: string | null }>;
 
 function createLocalId(_prefix: string): string {
   return Crypto.randomUUID();
+}
+
+function isRecorderDomainError(error: unknown): boolean {
+  return error instanceof ActiveRecordingOperationConflictError
+    || error instanceof ActiveRecordingRecoveryConflictError
+    || error instanceof InvalidPauseResumeTransitionError
+    || error instanceof LifecycleTransitionConflictError
+    || error instanceof MissingActiveHikeError
+    || error instanceof MissingActiveRecordingSessionError
+    || error instanceof PendingCompletionReviewConflictError
+    || error instanceof RecordingLifecycleCompensationConflictError
+    || error instanceof RecordingOperationMismatchError
+    || error instanceof RecordingRecoveryStateConflictError
+    || error instanceof RejectedInitialLocationError;
+}
+
+function isRecorderStateConflict(error: unknown): boolean {
+  return isRecorderDomainError(error) && !(error instanceof RejectedInitialLocationError);
+}
+
+function lifecycleFailureNeedsRecovery(error: unknown): boolean {
+  return error instanceof RecordingLifecycleCoordinatorError
+    && (error.compensationFailed || isRecorderStateConflict(error.primaryError));
+}
+
+function pauseResumeFailureNeedsRecovery(error: unknown): boolean {
+  return error instanceof PauseResumeCoordinatorError
+    && (error.compensationFailed || isRecorderStateConflict(error.primaryError));
 }
 
 /**
@@ -93,15 +138,24 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const ownerScope = ownerScopeRef.current;
   const initialState = useMemo(initialRecordingState, []);
   const [isRecorderHydrating, setIsRecorderHydrating] = useState(true);
+  const [recorderRecoveryIssue, setRecorderRecoveryIssue] = useState<string | null>(null);
   const [reconciledOwnerScope, setReconciledOwnerScope] = useState<OwnerScope | null>(null);
   const [recoveryRetryEpoch, setRecoveryRetryEpoch] = useState(0);
   const [recoveredCompletionId, setRecoveredCompletionId] = useState<string | null>(null);
   const [transientLifecycle, setTransientLifecycle] = useState<HikeLifecycle>(initialState.lifecycle);
   const [operational, setOperational] = useState<RecordingOperationalState>(initialState.operational);
+  const [backgroundTracking, setBackgroundTracking] = useState<BackgroundTrackingStatus>("unknown");
+  const [interruptionNotice, setInterruptionNotice] = useState<InterruptionNotice | null>(null);
   const [recordingSnapshot, setRecordingSnapshot] = useState<LocalHikeSnapshot | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [projectionNow, setProjectionNow] = useState(Date.now());
-  const activeHike = useRef<{ scope: OwnerScope; hikeId: string } | null>(null);
+  const activeHike = useRef<{
+    scope: OwnerScope;
+    hikeId: string;
+    expectsLocationTask: boolean;
+    locationEpoch: number;
+  } | null>(null);
+  const storageFailureProvenance = useRef<StorageFailureProvenance | null>(null);
   const lifecycleCommandInFlight = useRef(false);
   const databaseInitialized = useRef(false);
   const recoveryInFlight = useRef<Promise<void> | null>(null);
@@ -116,35 +170,73 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const visibleTransientLifecycle = projectionIsCurrent ? transientLifecycle : "draft";
   const recorderHydrating = isAuthHydrating || isRecorderHydrating || !projectionIsCurrent;
   const visibleRecoveredCompletionId = projectionIsCurrent ? recoveredCompletionId : null;
+  const visibleRecorderRecoveryIssue = projectionIsCurrent ? recorderRecoveryIssue : null;
   const visibleOperational = projectionIsCurrent ? operational : initialState.operational;
+  const visibleBackgroundTracking = projectionIsCurrent ? backgroundTracking : "unknown";
+  const hasInterruptionNotice = projectionIsCurrent
+    && interruptionNotice?.scope === ownerScope
+    && interruptionNotice.hikeId === visibleRecordingSnapshot?.hike.client_hike_id;
 
   const updateOperationalState = useCallback((update: Partial<RecordingOperationalState>) => {
     if (ownerScopeRef.current !== ownerScope || reconciledOwnerScope !== ownerScope) return;
+    if (
+      (update.gps === "permission_denied" || update.gps === "unavailable")
+      && activeHike.current?.scope === ownerScope
+    ) {
+      activeHike.current.locationEpoch += 1;
+    }
     setOperational((current) => updateOperationalRecordingState(
       { lifecycle: visibleTransientLifecycle, operational: current },
       update
     ).operational);
   }, [ownerScope, reconciledOwnerScope, visibleTransientLifecycle]);
 
-  const recordingState = useMemo<RecordingState>(
-    () => projectRecordingState(
-      visibleRecordingSnapshot?.hike.lifecycle ?? null,
-      visibleTransientLifecycle,
-      visibleOperational
-    ),
-    [visibleOperational, visibleRecordingSnapshot?.hike.lifecycle, visibleTransientLifecycle]
-  );
+  const reportStartPreflightFailure = useCallback((gps: "permission_denied" | "unavailable") => {
+    if (
+      ownerScopeRef.current !== ownerScope
+      || reconciledOwnerScope !== ownerScope
+      || activeHike.current?.scope === ownerScope
+      || recorderRecoveryIssue !== null
+    ) return;
+    setTransientLifecycle("start_failed");
+    setOperational((current) => ({ ...current, gps }));
+  }, [ownerScope, reconciledOwnerScope, recorderRecoveryIssue]);
 
   const recordingPoints = visibleRecordingSnapshot?.points ?? [];
   const acceptedPoints = useMemo(
     () => recordingPoints.filter((point) => point.accepted === true),
     [recordingPoints]
   );
+  const latestReliablePoint = acceptedPoints.at(-1) ?? null;
+  const projectedLifecycle = visibleRecordingSnapshot?.hike.lifecycle ?? visibleTransientLifecycle;
+  const projectedOperational = useMemo<RecordingOperationalState>(() => ({
+    ...visibleOperational,
+    gps: projectGpsStatus(
+      visibleOperational.gps,
+      projectedLifecycle,
+      latestReliablePoint?.received_at ?? null,
+      visibleRecordingSnapshot?.hike.start_time ?? null,
+      projectionNow
+    ),
+  }), [
+    latestReliablePoint?.received_at,
+    projectedLifecycle,
+    projectionNow,
+    visibleOperational,
+    visibleRecordingSnapshot?.hike.start_time,
+  ]);
+  const recordingState = useMemo<RecordingState>(
+    () => projectRecordingState(
+      visibleRecordingSnapshot?.hike.lifecycle ?? null,
+      visibleTransientLifecycle,
+      projectedOperational
+    ),
+    [projectedOperational, visibleRecordingSnapshot?.hike.lifecycle, visibleTransientLifecycle]
+  );
   const recordedRoute = useMemo(
     () => acceptedPoints.map((point) => [point.lng, point.lat, point.altitude ?? 0, point.observed_at as never]),
     [acceptedPoints]
   );
-  const latestPoint = recordingPoints.at(-1) ?? null;
   const metrics = visibleRecordingSnapshot?.hike.metrics ?? null;
   const isRecording = ACTIVE_LIFECYCLES.includes(recordingState.lifecycle);
   const isPaused = recordingState.lifecycle === "paused" || recordingState.lifecycle === "interrupted";
@@ -156,13 +248,17 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const elapsedTime = isRecording && startTime !== null
     ? Math.max(metrics?.elapsed_time_s ?? 0, Math.floor((projectionNow - startTime) / 1000))
     : (metrics?.elapsed_time_s ?? 0);
-  const lastUpdateTime = latestPoint ? Date.parse(latestPoint.received_at) : (startTime ?? 0);
-  const gpsTelemetry = {
-    horizontalAccuracyM: latestPoint?.horizontal_accuracy_m ?? null,
-    receivedAt: latestPoint?.received_at ?? null,
+  const lastUpdateTime = latestReliablePoint ? Date.parse(latestReliablePoint.received_at) : (startTime ?? 0);
+  const gpsTelemetry: RecordingGpsTelemetry = {
+    horizontalAccuracyM: latestReliablePoint?.horizontal_accuracy_m ?? null,
+    receivedAt: latestReliablePoint?.received_at ?? null,
+    backgroundTracking: visibleBackgroundTracking,
   };
 
-  const refreshCanonicalSnapshot = useCallback(async (requestedHikeId?: string) => {
+  const refreshCanonicalSnapshot = useCallback(async (
+    requestedHikeId?: string,
+    expectedLocationEpoch?: number
+  ) => {
     const scope = ownerScopeRef.current;
     const scopedActiveHike = activeHike.current?.scope === scope ? activeHike.current : null;
     const hikeId = requestedHikeId ?? scopedActiveHike?.hikeId;
@@ -172,7 +268,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const currentActiveHike = activeHike.current;
     const projectionStillCurrent = ownerScopeRef.current === scope
       && currentActiveHike?.scope === scope
-      && currentActiveHike.hikeId === hikeId;
+      && currentActiveHike.hikeId === hikeId
+      && (expectedLocationEpoch === undefined || currentActiveHike.locationEpoch === expectedLocationEpoch);
     if (!projectionStillCurrent || snapshot?.hike.owner_id !== scope.ownerId) return null;
     setRecordingSnapshot(snapshot);
     return snapshot;
@@ -223,6 +320,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     recoveryScopeInFlight.current = scope;
     setIsRecorderHydrating(true);
     setReconciledOwnerScope(null);
+    const priorActiveHikeAtRecovery = activeHike.current;
     const run = (async () => {
       try {
         if (!databaseInitialized.current) {
@@ -246,28 +344,61 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           now: () => new Date().toISOString(),
         });
         if (ownerScopeRef.current !== scope) return;
+        setRecorderRecoveryIssue(null);
 
         if (result.kind === "active") {
           if (result.recording.hike.owner_id !== scope.ownerId) {
-            throw new Error("Recorder recovery returned a hike outside the authenticated owner scope.");
+            throw new RecordingRecoveryStateConflictError(
+              "Recorder recovery returned a hike outside the authenticated owner scope."
+            );
           }
-          activeHike.current = { scope, hikeId: result.recording.hike.client_hike_id };
+          const sameActiveHike = priorActiveHikeAtRecovery?.scope === scope
+            && priorActiveHikeAtRecovery.hikeId === result.recording.hike.client_hike_id;
+          const matchingStorageFailure = storageFailureProvenance.current?.scope === scope
+            && (storageFailureProvenance.current.hikeId === null
+              || storageFailureProvenance.current.hikeId === result.recording.hike.client_hike_id);
+          if (matchingStorageFailure) {
+            storageFailureProvenance.current = {
+              scope,
+              hikeId: result.recording.hike.client_hike_id,
+            };
+          } else {
+            storageFailureProvenance.current = null;
+          }
+          activeHike.current = {
+            scope,
+            hikeId: result.recording.hike.client_hike_id,
+            expectsLocationTask: result.recording.hike.lifecycle === "recording",
+            locationEpoch: (priorActiveHikeAtRecovery?.locationEpoch ?? -1) + 1,
+          };
           setRecordingSnapshot({ hike: result.recording.hike, points: result.recording.points });
           setTransientLifecycle("draft");
           setRecoveredCompletionId(null);
+          setBackgroundTracking((current) => (
+            sameActiveHike
+          ) ? current : "unknown");
+          setInterruptionNotice((current) => (
+            result.interruptionRecovered
+            || result.recording.sequenceGapDetected
+            || result.recording.hasInterruptionHistory
+            || (current?.scope === scope && current.hikeId === result.recording.hike.client_hike_id)
+          ) ? { scope, hikeId: result.recording.hike.client_hike_id } : null);
           setOperational((current) => ({
             ...current,
             gps: result.recording.hike.lifecycle === "paused"
               ? "unknown"
               : (result.interruptionRecovered || result.recording.sequenceGapDetected ? "degraded" : "acquiring"),
             share: "disabled",
-            storage: "healthy",
+            storage: matchingStorageFailure ? "write_failed" : "healthy",
           }));
           return;
         }
 
         activeHike.current = null;
+        storageFailureProvenance.current = null;
         setRecordingSnapshot(null);
+        setBackgroundTracking("unknown");
+        setInterruptionNotice(null);
         if (result.kind === "completed") {
           setRecoveredCompletionId(result.hikeId);
           setTransientLifecycle("completed_local");
@@ -278,32 +409,75 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setRecoveredCompletionId(null);
           setTransientLifecycle("draft");
         }
-        setOperational((current) => ({ ...current, gps: "unknown", share: "disabled" }));
+        setOperational((current) => ({
+          ...current,
+          gps: "unknown",
+          share: "disabled",
+          storage: "healthy",
+        }));
       } catch (error) {
         if (ownerScopeRef.current !== scope) return;
         logger.error("Failed to reconcile durable local hike", error);
+        setRecorderRecoveryIssue(RECORDER_RECOVERY_ISSUE);
         setRecoveredCompletionId(null);
         const fallback = error instanceof RecordingRecoveryCoordinatorError
           ? error.fallbackRecording
           : undefined;
+        const priorStorageFailureMatches = storageFailureProvenance.current?.scope === scope
+          && (storageFailureProvenance.current.hikeId === null
+            || (priorActiveHikeAtRecovery?.scope === scope
+              && storageFailureProvenance.current.hikeId === priorActiveHikeAtRecovery.hikeId));
+        const recoveryError = error instanceof RecordingRecoveryCoordinatorError ? error : null;
+        const primarySource = recoveryError?.primarySource ?? (recoveryError
+          && ["query_task", "stop_orphan_task", "stop_paused_task", "restart_task"]
+            .includes(recoveryError.stage)
+          ? "native"
+          : "durable");
+        const compensationSource = recoveryError?.compensationSource
+          ?? (recoveryError?.compensationFailed ? primarySource : undefined);
+        const primaryStorageFailure = primarySource === "durable"
+          && !isRecorderDomainError(recoveryError?.primaryError ?? error);
+        const compensationStorageFailure = compensationSource === "durable"
+          && !isRecorderDomainError(recoveryError?.compensationError);
+        const recoveryStorageFailure = primaryStorageFailure || compensationStorageFailure;
+        const recoveryNativeFailure = primarySource === "native" || compensationSource === "native";
+        if (recoveryStorageFailure) {
+          storageFailureProvenance.current = {
+            scope,
+            hikeId: fallback?.hike.client_hike_id ?? priorActiveHikeAtRecovery?.hikeId ?? null,
+          };
+        } else if (!priorStorageFailureMatches && storageFailureProvenance.current?.scope === scope) {
+          storageFailureProvenance.current = null;
+        }
         if (fallback?.hike.owner_id === scope.ownerId) {
-          activeHike.current = { scope, hikeId: fallback.hike.client_hike_id };
+          activeHike.current = {
+            scope,
+            hikeId: fallback.hike.client_hike_id,
+            expectsLocationTask: fallback.hike.lifecycle === "recording",
+            locationEpoch: (priorActiveHikeAtRecovery?.locationEpoch ?? -1) + 1,
+          };
           setRecordingSnapshot({ hike: fallback.hike, points: fallback.points });
           setTransientLifecycle("draft");
+          setBackgroundTracking("unknown");
+          setInterruptionNotice(fallback.hike.lifecycle === "interrupted"
+            ? { scope, hikeId: fallback.hike.client_hike_id }
+            : null);
         } else {
           activeHike.current = null;
           setRecordingSnapshot(null);
           setTransientLifecycle("draft");
+          setBackgroundTracking("unknown");
+          setInterruptionNotice(null);
         }
         setOperational((current) => ({
           ...current,
-          gps: "unavailable",
+          gps: recoveryNativeFailure
+            ? "unavailable"
+            : fallback?.hike.lifecycle === "paused" ? "unknown" : current.gps,
           share: "disabled",
-          storage: error instanceof RecordingRecoveryCoordinatorError
-            && ["query_task", "stop_orphan_task", "stop_paused_task", "restart_task"].includes(error.stage)
-            && !error.compensationFailed
-            ? current.storage
-            : "write_failed",
+          storage: recoveryStorageFailure
+            ? recoveryError?.stage === "load_checkpoint" ? "unavailable" : "write_failed"
+            : priorStorageFailureMatches ? "write_failed" : "healthy",
         }));
       }
     })();
@@ -339,25 +513,87 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.remove();
   }, [reconcileRecorder]);
 
-  const handleNewLocation = useCallback((_coordinate: TrackingCoordinate) => {
-    const scope = ownerScopeRef.current;
-    if (reconciledOwnerScope !== scope) return;
-    setOperational((current) => ({ ...current, gps: "good" }));
-    void refreshCanonicalSnapshot().catch((error: unknown) => {
-      if (ownerScopeRef.current === scope) {
-        logger.error("Failed to refresh the durable recorder projection", error);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
+  useEffect(() => {
+    const subscription = backgroundLocation.subscribeOperational((event) => {
+      const scope = ownerScopeRef.current;
+      if (reconciledOwnerScope !== scope) return;
+      const scopedActiveHike = activeHike.current;
+      if (scopedActiveHike?.scope !== scope) return;
+      if (event.type === "location_task_failed") {
+        if (!scopedActiveHike.expectsLocationTask) return;
+        scopedActiveHike.locationEpoch += 1;
+        setOperational((current) => ({ ...current, gps: "unavailable" }));
+        return;
       }
+      if (event.type === "storage_write_failed") {
+        // A failure before SQLite can read the active session has no identity,
+        // but still proves device-level storage is unavailable to the currently
+        // projected recorder. Identity-bearing failures remain hike-scoped.
+        if (event.hikeId !== null && scopedActiveHike.hikeId !== event.hikeId) return;
+        storageFailureProvenance.current = { scope, hikeId: scopedActiveHike.hikeId };
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+        return;
+      }
+      if (scopedActiveHike.hikeId !== event.hikeId) return;
+      const eventLocationEpoch = scopedActiveHike.locationEpoch;
+
+      if (
+        storageFailureProvenance.current?.scope === scope
+        && (storageFailureProvenance.current.hikeId === null
+          || storageFailureProvenance.current.hikeId === event.hikeId)
+      ) {
+        storageFailureProvenance.current = null;
+      }
+      setOperational((current) => ({ ...current, storage: "healthy" }));
+      void refreshCanonicalSnapshot(undefined, eventLocationEpoch)
+        .then((snapshot) => {
+          const currentActiveHike = activeHike.current;
+          if (
+            ownerScopeRef.current !== scope
+            || currentActiveHike?.scope !== scope
+            || currentActiveHike.hikeId !== event.hikeId
+            || !currentActiveHike.expectsLocationTask
+            || currentActiveHike.locationEpoch !== eventLocationEpoch
+            || !snapshot
+          ) return;
+          if (event.acceptedCount > 0) {
+            setOperational((current) => ({ ...current, gps: "good" }));
+          }
+        })
+        .catch((error: unknown) => {
+          const currentActiveHike = activeHike.current;
+          if (
+            ownerScopeRef.current === scope
+            && currentActiveHike?.scope === scope
+            && currentActiveHike.hikeId === event.hikeId
+            && currentActiveHike.expectsLocationTask
+            && currentActiveHike.locationEpoch === eventLocationEpoch
+          ) {
+            logger.error("Failed to refresh a persisted location batch", error);
+          }
+        });
     });
+    return () => subscription.remove();
   }, [reconciledOwnerScope, refreshCanonicalSnapshot]);
 
+  const storageCritical = recordingState.operational.storage === "write_failed"
+    || recordingState.operational.storage === "unavailable";
+  const previousStorageCritical = useRef(false);
   useEffect(() => {
-    const subscription = backgroundLocation.subscribe(handleNewLocation);
-    return () => subscription.remove();
-  }, [handleNewLocation]);
+    if (storageCritical && !previousStorageCritical.current) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+    previousStorageCritical.current = storageCritical;
+  }, [storageCritical]);
 
   const startRecording = async () => {
-    if (recorderHydrating || isRecording || transientLifecycle === "preparing" || lifecycleCommandInFlight.current) {
+    if (
+      recorderHydrating
+      || recorderRecoveryIssue !== null
+      || isRecording
+      || transientLifecycle === "preparing"
+      || lifecycleCommandInFlight.current
+    ) {
       return false;
     }
     const commandScope = ownerScopeRef.current;
@@ -365,6 +601,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setRecordingSnapshot(null);
       setTransientLifecycle("preparing");
+      setBackgroundTracking("unknown");
+      setInterruptionNotice(null);
       setOperational((current) => ({ ...current, gps: "acquiring" }));
       if (!user?.id) {
         setTransientLifecycle("start_failed");
@@ -382,6 +620,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return false;
       }
       if (!permissions.foregroundGranted) {
+        setBackgroundTracking("unknown");
         setOperational((current) => ({ ...current, gps: "permission_denied" }));
         setTransientLifecycle("start_failed");
         Alert.alert("Permission Required", "Pathify needs location access to record your journey.");
@@ -389,6 +628,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!permissions.servicesEnabled) {
+        setBackgroundTracking("unknown");
         setOperational((current) => ({ ...current, gps: "unavailable" }));
         setTransientLifecycle("start_failed");
         Alert.alert("GPS Required", "Please enable GPS/Location services to start recording.");
@@ -396,12 +636,15 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!permissions.backgroundGranted) {
+        setBackgroundTracking("foreground_only");
         Alert.alert(
           "Background Tracking",
           "Pathify needs 'Always' location access to keep recording while the screen is off. Enable it in Settings before relying on background tracking.",
           [{ text: "OK" }]
         );
         logger.warn("Background permission was not granted");
+      } else {
+        setBackgroundTracking("available");
       }
 
       let seed: TrackingCoordinate;
@@ -446,9 +689,15 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pendingRecoveryScope.current = ownerScopeRef.current;
         return false;
       }
-      activeHike.current = { scope: commandScope, hikeId: result.hikeId };
+      activeHike.current = {
+        scope: commandScope,
+        hikeId: result.hikeId,
+        expectsLocationTask: true,
+        locationEpoch: 0,
+      };
+      storageFailureProvenance.current = null;
       setTransientLifecycle("recording");
-      setOperational((current) => ({ ...current, gps: "good", storage: "healthy" }));
+      setOperational((current) => ({ ...current, gps: "acquiring", storage: "healthy" }));
       try {
         const snapshot = await refreshCanonicalSnapshot(result.hikeId);
         if (ownerScopeRef.current !== commandScope) {
@@ -456,13 +705,15 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return false;
         }
         if (!snapshot) throw new Error("Committed recording snapshot was unavailable.");
+        if (snapshot.points.some((point) => point.accepted === true)) {
+          setOperational((current) => ({ ...current, gps: "good" }));
+        }
       } catch (refreshError) {
         if (ownerScopeRef.current !== commandScope) {
           pendingRecoveryScope.current = ownerScopeRef.current;
           return false;
         }
         logger.error("Recording started but its UI projection could not be refreshed", refreshError);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
       }
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
@@ -477,18 +728,39 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return false;
       }
       logger.error("Failed to start durable recording", error);
+      const rejectedInitialFix = error instanceof RecordingLifecycleCoordinatorError
+        && error.stage === "prepare"
+        && error.primaryError instanceof RejectedInitialLocationError;
+      const primaryDomainFailure = error instanceof RecordingLifecycleCoordinatorError
+        && isRecorderDomainError(error.primaryError);
+      const needsCanonicalRecovery = lifecycleFailureNeedsRecovery(error);
+      const storageWriteFailed = !(error instanceof RecordingLifecycleCoordinatorError)
+        || (["prepare", "confirm_start"].includes(error.stage) && !primaryDomainFailure)
+        || (error instanceof RecordingLifecycleCoordinatorError
+          && error.compensationStage === "durable_rollback"
+          && !isRecorderDomainError(error.compensationError));
+      if (storageWriteFailed) {
+        storageFailureProvenance.current = {
+          scope: commandScope,
+          hikeId: activeHike.current?.scope === commandScope ? activeHike.current.hikeId : null,
+        };
+      }
+      if (needsCanonicalRecovery) {
+        pendingRecoveryScope.current = commandScope;
+        setReconciledOwnerScope(null);
+        setIsRecorderHydrating(true);
+      }
       setOperational((current) => ({
         ...current,
-        gps: error instanceof RecordingLifecycleCoordinatorError
-          && (error.stage === "native_start" || error.compensationFailed)
-          ? "unavailable"
-          : current.gps,
-        storage: !(error instanceof RecordingLifecycleCoordinatorError)
-          || error.stage === "prepare"
-          || error.stage === "confirm_start"
-          || error.compensationFailed
-          ? "write_failed"
-          : current.storage,
+        gps: rejectedInitialFix
+          ? "degraded"
+          : error instanceof RecordingLifecycleCoordinatorError
+            && (error.stage === "native_start" || error.compensationStage === "native_restore")
+            ? "unavailable"
+            : primaryDomainFailure
+              ? "unknown"
+              : current.gps,
+        storage: storageWriteFailed ? "write_failed" : current.storage,
       }));
       setTransientLifecycle(startFailureRetainsPreparedIntent(error) ? "preparing" : "start_failed");
       return false;
@@ -499,7 +771,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const pauseRecording = async () => {
-    if (recorderHydrating || recordingState.lifecycle !== "recording" || lifecycleCommandInFlight.current) return;
+    if (recorderHydrating || recordingState.lifecycle !== "recording" || lifecycleCommandInFlight.current) return false;
     const commandScope = ownerScopeRef.current;
     lifecycleCommandInFlight.current = true;
     try {
@@ -513,7 +785,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
+      }
+      if (activeHike.current?.scope === commandScope) {
+        activeHike.current.expectsLocationTask = false;
+        activeHike.current.locationEpoch += 1;
       }
       setRecordingSnapshot((current) => current
         ? { ...current, hike: { ...current.hike, lifecycle: "paused" } }
@@ -524,38 +800,53 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const refreshed = await refreshCanonicalSnapshot();
         if (ownerScopeRef.current !== commandScope) {
           pendingRecoveryScope.current = ownerScopeRef.current;
-          return;
+          return false;
         }
         if (!refreshed) throw new Error("Committed pause snapshot was unavailable.");
       } catch (refreshError) {
         if (ownerScopeRef.current !== commandScope) {
           pendingRecoveryScope.current = ownerScopeRef.current;
-          return;
+          return false;
         }
         logger.error("Pause committed but its UI projection could not be refreshed", refreshError);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
       }
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      return true;
     } catch (error) {
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
       }
       logger.error("Failed to pause recording", error);
+      const primaryDomainFailure = error instanceof PauseResumeCoordinatorError
+        && isRecorderDomainError(error.primaryError);
+      const needsCanonicalRecovery = pauseResumeFailureNeedsRecovery(error);
+      const storageWriteFailed = !(error instanceof PauseResumeCoordinatorError)
+        || (error.stage === "durable" && !primaryDomainFailure);
+      if (storageWriteFailed) {
+        storageFailureProvenance.current = {
+          scope: commandScope,
+          hikeId: activeHike.current?.scope === commandScope ? activeHike.current.hikeId : null,
+        };
+      }
+      if (needsCanonicalRecovery) {
+        pendingRecoveryScope.current = commandScope;
+        setReconciledOwnerScope(null);
+        setIsRecorderHydrating(true);
+      }
       setOperational((current) => ({
         ...current,
         gps: error instanceof PauseResumeCoordinatorError
           && (error.stage === "native" || error.compensationFailed)
           ? "unavailable"
           : current.gps,
-        storage: !(error instanceof PauseResumeCoordinatorError) || error.stage === "durable"
-          ? "write_failed"
-          : current.storage,
+        storage: storageWriteFailed ? "write_failed" : current.storage,
       }));
+      return false;
     } finally {
       lifecycleCommandInFlight.current = false;
       drainPendingRecovery();
@@ -568,7 +859,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       recorderHydrating
       || (lifecycleFrom !== "paused" && lifecycleFrom !== "interrupted")
       || lifecycleCommandInFlight.current
-    ) return;
+    ) return false;
     const commandScope = ownerScopeRef.current;
     lifecycleCommandInFlight.current = true;
     try {
@@ -582,49 +873,71 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }, lifecycleFrom);
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
+      }
+      if (activeHike.current?.scope === commandScope) {
+        activeHike.current.expectsLocationTask = true;
+        activeHike.current.locationEpoch += 1;
       }
       setRecordingSnapshot((current) => current
         ? { ...current, hike: { ...current.hike, lifecycle: "recording" } }
         : current);
-      setOperational((current) => ({ ...current, gps: "good" }));
+      setOperational((current) => ({ ...current, gps: "acquiring" }));
+      if (lifecycleFrom === "interrupted" && activeHike.current?.scope === commandScope) {
+        setInterruptionNotice({ scope: commandScope, hikeId: activeHike.current.hikeId });
+      }
 
       try {
         const refreshed = await refreshCanonicalSnapshot();
         if (ownerScopeRef.current !== commandScope) {
           pendingRecoveryScope.current = ownerScopeRef.current;
-          return;
+          return false;
         }
         if (!refreshed) throw new Error("Committed resume snapshot was unavailable.");
       } catch (refreshError) {
         if (ownerScopeRef.current !== commandScope) {
           pendingRecoveryScope.current = ownerScopeRef.current;
-          return;
+          return false;
         }
         logger.error("Resume committed but its UI projection could not be refreshed", refreshError);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
       }
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      return true;
     } catch (error) {
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
-        return;
+        return false;
       }
       logger.error("Failed to resume recording", error);
+      const primaryDomainFailure = error instanceof PauseResumeCoordinatorError
+        && isRecorderDomainError(error.primaryError);
+      const needsCanonicalRecovery = pauseResumeFailureNeedsRecovery(error);
+      const storageWriteFailed = !(error instanceof PauseResumeCoordinatorError)
+        || (error.stage === "durable" && !primaryDomainFailure);
+      if (storageWriteFailed) {
+        storageFailureProvenance.current = {
+          scope: commandScope,
+          hikeId: activeHike.current?.scope === commandScope ? activeHike.current.hikeId : null,
+        };
+      }
+      if (needsCanonicalRecovery) {
+        pendingRecoveryScope.current = commandScope;
+        setReconciledOwnerScope(null);
+        setIsRecorderHydrating(true);
+      }
       setOperational((current) => ({
         ...current,
         gps: error instanceof PauseResumeCoordinatorError
           && (error.stage === "native" || error.compensationFailed)
           ? "unavailable"
           : current.gps,
-        storage: !(error instanceof PauseResumeCoordinatorError) || error.stage === "durable"
-          ? "write_failed"
-          : current.storage,
+        storage: storageWriteFailed ? "write_failed" : current.storage,
       }));
+      return false;
     } finally {
       lifecycleCommandInFlight.current = false;
       drainPendingRecovery();
@@ -648,6 +961,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pendingRecoveryScope.current = ownerScopeRef.current;
         return null;
       }
+      if (activeHike.current?.scope === commandScope) {
+        activeHike.current.expectsLocationTask = false;
+        activeHike.current.locationEpoch += 1;
+      }
       setRecordingSnapshot((current) => current
         ? { ...current, hike: { ...current.hike, lifecycle: "completed_local" } }
         : current);
@@ -664,7 +981,6 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return null;
         }
         logger.error("Completion committed but its UI projection could not be refreshed", refreshError);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
       }
       if (ownerScopeRef.current !== commandScope) {
         pendingRecoveryScope.current = ownerScopeRef.current;
@@ -673,6 +989,8 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeHike.current = null;
       setRecoveredCompletionId(result.hikeId);
       setTransientLifecycle("completed_local");
+      setBackgroundTracking("unknown");
+      setInterruptionNotice(null);
       setIsLocked(false);
       setOperational((current) => ({ ...current, gps: "unknown" }));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -683,17 +1001,32 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return null;
       }
       logger.error("Failed to finish durable recording", error);
+      const primaryDomainFailure = error instanceof RecordingLifecycleCoordinatorError
+        && isRecorderDomainError(error.primaryError);
+      const needsCanonicalRecovery = lifecycleFailureNeedsRecovery(error);
+      const storageWriteFailed = !(error instanceof RecordingLifecycleCoordinatorError)
+        || (["finish_intent", "finalize_finish"].includes(error.stage) && !primaryDomainFailure)
+        || (error instanceof RecordingLifecycleCoordinatorError
+          && error.compensationStage === "durable_rollback"
+          && !isRecorderDomainError(error.compensationError));
+      if (storageWriteFailed) {
+        storageFailureProvenance.current = {
+          scope: commandScope,
+          hikeId: activeHike.current?.scope === commandScope ? activeHike.current.hikeId : null,
+        };
+      }
+      if (needsCanonicalRecovery) {
+        pendingRecoveryScope.current = commandScope;
+        setReconciledOwnerScope(null);
+        setIsRecorderHydrating(true);
+      }
       setOperational((current) => ({
         ...current,
         gps: error instanceof RecordingLifecycleCoordinatorError
-          && (error.stage === "native_stop" || error.compensationFailed)
+          && (error.stage === "native_stop" || error.compensationStage === "native_restore")
           ? "unavailable"
           : current.gps,
-        storage: !(error instanceof RecordingLifecycleCoordinatorError)
-          || error.stage === "finish_intent"
-          || error.stage === "finalize_finish"
-          ? "write_failed"
-          : current.storage,
+        storage: storageWriteFailed ? "write_failed" : current.storage,
       }));
       return null;
     } finally {
@@ -721,7 +1054,10 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (error) {
       if (ownerScopeRef.current === commandScope) {
         logger.error("Failed to acknowledge durable completion review", error);
-        setOperational((current) => ({ ...current, storage: "write_failed" }));
+        if (!(error instanceof PendingCompletionReviewConflictError)) {
+          storageFailureProvenance.current = { scope: commandScope, hikeId };
+          setOperational((current) => ({ ...current, storage: "write_failed" }));
+        }
       }
       return false;
     }
@@ -730,6 +1066,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <HikeContext.Provider value={{
       isRecorderHydrating: recorderHydrating,
+      recorderRecoveryIssue: visibleRecorderRecoveryIssue,
       recoveredCompletionId: visibleRecoveredCompletionId,
       isRecording,
       isPaused,
@@ -748,9 +1085,11 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastUpdateTime,
       recordingState,
       gpsTelemetry,
+      hasInterruptionNotice,
       recordingHike: visibleRecordingSnapshot?.hike ?? null,
       recordingPoints,
       updateOperationalState,
+      reportStartPreflightFailure,
     }}>
       {children}
     </HikeContext.Provider>

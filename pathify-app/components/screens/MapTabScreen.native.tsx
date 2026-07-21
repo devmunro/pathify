@@ -33,6 +33,10 @@ import {
 import { THEME } from "@/constants/Theme";
 import { logger } from "@/utils/logger";
 import { api, PUBLIC_SHARE_BASE_URL } from "@/utils/api";
+import {
+  recorderGpsFailureForCenterResult,
+  type RecorderCenterResult,
+} from "@/utils/recording/startPreflight";
 import type { RoutePoint } from "@/types/domain";
 
 const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
@@ -57,6 +61,7 @@ export default function MapScreen() {
 
   const mapRef = useRef<Mapbox.MapView>(null);
   const cameraRef = useRef<Camera>(null);
+  const lastCenteredCoordinateRef = useRef<{ latitude: number; longitude: number } | null>(null);
 
   const [deviceHeading, setDeviceHeading] = useState(0);
   const [currentZoom, setCurrentZoom] = useState(18);
@@ -76,6 +81,7 @@ export default function MapScreen() {
 
   const {
     isRecorderHydrating,
+    isRecorderBusy,
     isRecording,
     isPaused,
     setIsPaused,
@@ -87,11 +93,14 @@ export default function MapScreen() {
     totalElevationGain: recordingElevationGain,
     startRecording: contextStart,
     finishRecording,
-    lastUpdateTime,
     updateOperationalState,
+    reportStartPreflightFailure,
     recordingHike,
     recordingPoints,
     recordingState,
+    gpsTelemetry,
+    hasInterruptionNotice,
+    error: recordingCommandError,
   } = useHikeRecording();
 
   const canonicalRecordedRoute = useMemo<number[][]>(
@@ -155,19 +164,22 @@ export default function MapScreen() {
     );
   }, []);
 
-  const centerOnUser = useCallback(async () => {
+  const centerOnUser = useCallback(async (): Promise<RecorderCenterResult> => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    lastCenteredCoordinateRef.current = null;
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
+        if (isRecording) updateOperationalState({ gps: "permission_denied" });
         showToast("Location permission is required to center the map and start recording.", "error");
-        return false;
+        return "permission_denied";
       }
 
       const enabled = await Location.hasServicesEnabledAsync();
       if (!enabled) {
+        if (isRecording) updateOperationalState({ gps: "unavailable" });
         showToast("Turn on location services to center the map and record hikes.", "error");
-        return false;
+        return "services_unavailable";
       }
 
       const lastLoc = await Location.getLastKnownPositionAsync({});
@@ -180,6 +192,10 @@ export default function MapScreen() {
       }
 
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      lastCenteredCoordinateRef.current = {
+        latitude: loc.coords.latitude,
+        longitude: loc.coords.longitude,
+      };
       if (cameraRef.current) {
         cameraRef.current.setCamera({
           centerCoordinate: [loc.coords.longitude, loc.coords.latitude],
@@ -187,13 +203,14 @@ export default function MapScreen() {
         });
         setCurrentZoom(20);
       }
-      return true;
+      return "centered";
     } catch (e) {
       logger.warn("Could not center map on user", e);
+      if (isRecording) updateOperationalState({ gps: "unavailable" });
       showToast("Could not get your current GPS position yet. Try again in a moment.", "error");
-      return false;
+      return "position_unavailable";
     }
-  }, [showToast]);
+  }, [isRecording, showToast, updateOperationalState]);
 
   useEffect(() => {
     liveShareSnapshotRef.current = {
@@ -206,11 +223,8 @@ export default function MapScreen() {
 
   const startGuidedRecording = useCallback(async () => {
     if (!guidedRoute || guidedRoute.length === 0) return;
-
-    const centered = await centerOnUser();
-    if (!centered) return;
     await contextStart();
-  }, [centerOnUser, contextStart, guidedRoute]);
+  }, [contextStart, guidedRoute]);
 
   const handleStartRecording = useCallback(async () => {
     if (guidedRoute && guidedRoute.length > 0) {
@@ -222,13 +236,24 @@ export default function MapScreen() {
         });
       }
 
-      const centered = await centerOnUser();
-      if (!centered) {
+      const centerResult = await centerOnUser();
+      if (centerResult !== "centered") {
+        const gpsFailure = recorderGpsFailureForCenterResult(centerResult);
+        if (gpsFailure) reportStartPreflightFailure(gpsFailure);
         return;
       }
 
-      const loc = await Location.getCurrentPositionAsync({});
-      const dist = getDistance(loc.coords.latitude, loc.coords.longitude, startLat, startLng);
+      const centeredCoordinate = lastCenteredCoordinateRef.current;
+      if (!centeredCoordinate) {
+        reportStartPreflightFailure("unavailable");
+        return;
+      }
+      const dist = getDistance(
+        centeredCoordinate.latitude,
+        centeredCoordinate.longitude,
+        startLat,
+        startLng
+      );
 
       if (dist > 50) {
         Alert.alert(
@@ -261,17 +286,8 @@ export default function MapScreen() {
       return;
     }
 
-    const centered = await centerOnUser();
-    if (!centered) {
-      return;
-    }
     await contextStart();
-  }, [centerOnUser, contextStart, guidedRoute, startGuidedRecording]);
-
-  const isStalled = useMemo(() => {
-    if (!isRecording || isPaused) return false;
-    return Date.now() - lastUpdateTime > 20000;
-  }, [isRecording, isPaused, lastUpdateTime]);
+  }, [centerOnUser, contextStart, guidedRoute, reportStartPreflightFailure, startGuidedRecording]);
 
   useFocusEffect(
     useCallback(() => {
@@ -567,6 +583,10 @@ export default function MapScreen() {
 
       <MapControls
         isRecording={isRecording}
+        isRecorderBusy={isRecorderBusy}
+        recorderBusyLabel={isRecorderHydrating
+          ? "Restoring Recorder"
+          : recordingState.lifecycle === "preparing" ? "Starting Recorder" : "Recorder Unavailable"}
         isPaused={isPaused}
         setIsPaused={setIsPaused}
         isLocked={isLocked}
@@ -609,7 +629,11 @@ export default function MapScreen() {
         recenterGuidedRoute={recenterGuidedRoute}
         onToggleLiveShare={handleToggleLiveShare}
         isLiveSharing={isLiveSharing}
-        isStalled={isStalled}
+        recordingState={recordingState}
+        gpsTelemetry={gpsTelemetry}
+        hasInterruptionNotice={hasInterruptionNotice}
+        commandError={recordingCommandError}
+        operationalNowMs={Date.now()}
         elevationData={isRecording ? canonicalRecordedRoute.map((p) => p[2]) : elevationData}
         totalElevationGain={isRecording ? boundElevationGainM : planningElevationGain}
         MapboxStyles={Mapbox.StyleURL}

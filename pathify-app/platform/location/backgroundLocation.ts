@@ -22,6 +22,22 @@ export type LocationUpdateSubscription = {
   remove(): void;
 };
 
+export type BackgroundLocationOperationalEvent =
+  | {
+      type: "location_task_failed";
+    }
+  | {
+      type: "batch_persisted";
+      hikeId: string;
+      deviceSessionId: string;
+      acceptedCount: number;
+    }
+  | {
+      type: "storage_write_failed";
+      hikeId: string | null;
+      deviceSessionId: string | null;
+    };
+
 export type BackgroundLocationAdapter = {
   requestTrackingPermission(): Promise<TrackingPermission>;
   getCurrentCoordinate(): Promise<TrackingCoordinate>;
@@ -29,6 +45,10 @@ export type BackgroundLocationAdapter = {
   startBackgroundUpdates(): Promise<void>;
   stopBackgroundUpdates(): Promise<void>;
   subscribe(listener: (coordinate: TrackingCoordinate) => void): LocationUpdateSubscription;
+  /** Coordinate-free health signals; safe to surface without leaking location data. */
+  subscribeOperational(
+    listener: (event: BackgroundLocationOperationalEvent) => void
+  ): LocationUpdateSubscription;
 };
 
 /** TypeScript fallback; Expo resolves the native/web implementation at runtime. */
@@ -49,6 +69,9 @@ export const backgroundLocation: BackgroundLocationAdapter = {
     return undefined;
   },
   subscribe(): LocationUpdateSubscription {
+    return { remove: () => undefined };
+  },
+  subscribeOperational(): LocationUpdateSubscription {
     return { remove: () => undefined };
   },
 };

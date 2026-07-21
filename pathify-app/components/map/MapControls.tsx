@@ -4,11 +4,17 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { THEME } from "../../constants/Theme";
+import type { RecordingGpsTelemetry, RecordingState } from "../../types/recordingState";
 import { ElevationSparkline } from "./ElevationSparkline";
+import { RecordingOperationalStatus } from "./RecordingOperationalStatus";
 
 interface MapControlsProps {
   /** Whether a hike is currently being recorded */
   isRecording: boolean;
+  /** Blocks mutually exclusive start/planning actions during recorder reconciliation or startup. */
+  isRecorderBusy: boolean;
+  /** Visible and accessible copy for the current busy state. */
+  recorderBusyLabel: string;
   /** Whether the current recording is paused */
   isPaused: boolean;
   setIsPaused: (val: boolean) => void;
@@ -81,8 +87,16 @@ interface MapControlsProps {
   totalElevationGain: number;
   /** Mapbox style configuration */
   MapboxStyles: any;
-  /** Whether the recording is likely stalled (no updates > 20s) */
-  isStalled?: boolean;
+  /** Canonical lifecycle plus independent recorder health dimensions. */
+  recordingState: RecordingState;
+  /** Last accepted GPS fix and background capability. */
+  gpsTelemetry: RecordingGpsTelemetry;
+  /** A recovered tracking gap remains visible after recording resumes. */
+  hasInterruptionNotice: boolean;
+  /** Current recorder command failure, retained until the next retry. */
+  commandError: string | null;
+  /** Injected clock used to age the last reliable fix deterministically. */
+  operationalNowMs: number;
 }
 
 /**
@@ -90,6 +104,8 @@ interface MapControlsProps {
  */
 export const MapControls: React.FC<MapControlsProps> = ({
   isRecording,
+  isRecorderBusy,
+  recorderBusyLabel,
   isPaused,
   setIsPaused,
   isLocked,
@@ -130,7 +146,11 @@ export const MapControls: React.FC<MapControlsProps> = ({
   elevationData,
   totalElevationGain,
   MapboxStyles,
-  isStalled
+  recordingState,
+  gpsTelemetry,
+  hasInterruptionNotice,
+  commandError,
+  operationalNowMs,
 }) => {
   const insets = useSafeAreaInsets();
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -138,6 +158,16 @@ export const MapControls: React.FC<MapControlsProps> = ({
   const stalledTop = insets.top + 136;
   const recordingPanelBottom = insets.bottom + 28;
   const recordingControlsBottom = insets.bottom + 248;
+  const operationalTop = isRecording ? floatingTop : stalledTop;
+  const recordingHeaderClearance = showStatsBox ? 144 : 84;
+  const guidedPanelClearance = guidedRoute
+    ? 12 + 72
+      + (guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined ? 24 : 0)
+      + (isOffRoute ? 38 : 0)
+    : 0;
+  const operationalBottom = isRecording
+    ? recordingPanelBottom + recordingHeaderClearance + guidedPanelClearance + 16
+    : insets.bottom + 132;
 
   useEffect(() => {
     if (isRecording && !isPaused) {
@@ -183,11 +213,71 @@ export const MapControls: React.FC<MapControlsProps> = ({
   return (
     <>
 
-      {isRecording && showStatsBox && (
-        <View style={[styles.topHeader, styles.recordingHeader, { bottom: recordingPanelBottom }]}>
-          <View style={styles.headerTopRow}>
+      <RecordingOperationalStatus
+        recordingState={recordingState}
+        gpsTelemetry={gpsTelemetry}
+        hasInterruptionNotice={hasInterruptionNotice}
+        commandError={commandError}
+        nowMs={operationalNowMs}
+        style={{ top: operationalTop, bottom: operationalBottom }}
+      />
+
+      {isRecording && (
+        <View
+          testID="recording-bottom-stack"
+          style={[styles.recordingBottomStack, { bottom: recordingPanelBottom }]}
+        >
+          {guidedRoute && (
+            <View testID="guided-recording-panel" style={styles.guidedTrackingPanel}>
+              <View style={styles.guidedTrackingRow}>
+                <Text style={styles.guidedTrackingLabel}>Trail Left</Text>
+                <Text style={styles.guidedTrackingValue}>
+                  {(guidedRemainingDistanceKm || 0).toFixed(2)} km
+                </Text>
+              </View>
+              <View style={styles.guidedTrackingRow}>
+                <Text style={styles.guidedTrackingLabel}>Progress</Text>
+                <Text style={styles.guidedTrackingValue}>{Math.round(guidedProgressPercent || 0)}%</Text>
+              </View>
+              {guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined && (
+                <View style={styles.guidedTrackingRow}>
+                  <Text style={styles.guidedTrackingLabel}>Distance To Trail</Text>
+                  <Text style={styles.guidedTrackingValue}>{Math.round(guidedDistanceToRouteM)} m</Text>
+                </View>
+              )}
+              {isOffRoute && (
+                <View style={styles.offRouteRow}>
+                  <View style={styles.offRouteBadge}>
+                    <Ionicons name="warning-outline" size={14} color={THEME.on_primary} />
+                    <Text style={styles.offRouteText}>Off Trail</Text>
+                  </View>
+                  {recenterGuidedRoute && (
+                    <TouchableOpacity
+                      style={styles.rejoinButton}
+                      onPress={recenterGuidedRoute}
+                      accessibilityRole="button"
+                      accessibilityLabel="Recenter map on trail"
+                    >
+                      <Ionicons name="map-outline" size={14} color={THEME.primary} />
+                      <Text style={styles.rejoinButtonText}>Back To Trail</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+            </View>
+          )}
+          <View
+            testID="recording-header"
+            style={[styles.topHeader, styles.recordingHeader, styles.recordingHeaderStacked]}
+          >
+          <View style={[styles.headerTopRow, !showStatsBox && styles.headerTopRowCompact]}>
             <View style={styles.headerLeft}>
-              <View style={[styles.statusPillSmall, { backgroundColor: status?.color || THEME.success }]}>
+              <View
+                style={[styles.statusPillSmall, { backgroundColor: status?.color || THEME.success }]}
+                accessible
+                accessibilityRole="text"
+                accessibilityLabel={`Hike lifecycle: ${status?.label ?? (isPaused ? "paused" : "recording")}`}
+              >
                 {!isPaused && (
                   <Animated.View 
                     style={[
@@ -205,15 +295,29 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   <TouchableOpacity 
                     style={[styles.headerBtn, { backgroundColor: isPaused ? THEME.success : THEME.secondary }]} 
                     onPress={() => setIsPaused(!isPaused)}
+                    accessibilityRole="button"
+                    accessibilityLabel={isPaused ? "Resume hike recording" : "Pause hike recording"}
+                    accessibilityHint={isPaused
+                      ? "Starts a new recorded segment after the pause"
+                      : "Stops collecting route movement until you resume"}
                   >
                     <Ionicons name={isPaused ? "play" : "pause"} size={18} color={THEME.on_primary} />
                   </TouchableOpacity>
-                  <TouchableOpacity style={[styles.headerBtn, { backgroundColor: THEME.error }]} onPress={handleFinishPress}>
+                  <TouchableOpacity
+                    style={[styles.headerBtn, { backgroundColor: THEME.error }]}
+                    onPress={handleFinishPress}
+                    accessibilityRole="button"
+                    accessibilityLabel="Finish hike recording"
+                    accessibilityHint="Opens a confirmation before saving the local hike"
+                  >
                     <Ionicons name="stop" size={18} color={THEME.on_primary} />
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.headerBtn, { backgroundColor: isLiveSharing ? THEME.primary : THEME.surface_container_high }]}
                     onPress={onToggleLiveShare}
+                    accessibilityRole="button"
+                    accessibilityLabel={isLiveSharing ? "Stop Live Share" : "Start Live Share"}
+                    accessibilityState={{ selected: Boolean(isLiveSharing) }}
                   >
                     <Ionicons
                       name={isLiveSharing ? "radio" : "share-social-outline"}
@@ -225,28 +329,31 @@ export const MapControls: React.FC<MapControlsProps> = ({
               )}
             </View>
           </View>
-          <View style={styles.headerStatsRow}>
-            <View style={styles.mainStat}>
-              <Text style={styles.headerStatLabel}>DISTANCE</Text>
-              <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
+          {showStatsBox && (
+            <View style={styles.headerStatsRow}>
+              <View style={styles.mainStat}>
+                <Text style={styles.headerStatLabel}>DISTANCE</Text>
+                <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
+              </View>
+              <View style={styles.statSeparator} />
+              <View style={styles.mainStat}>
+                <Text style={styles.headerStatLabel}>DURATION</Text>
+                <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
+              </View>
+              {elevationData.length > 2 && (
+                <>
+                  <View style={styles.statSeparator} />
+                  <View style={styles.elevationStat}>
+                    <ElevationSparkline
+                      elevationData={elevationData}
+                      totalElevationGain={totalElevationGain}
+                      hideHeader={true}
+                    />
+                  </View>
+                </>
+              )}
             </View>
-            <View style={styles.statSeparator} />
-            <View style={styles.mainStat}>
-              <Text style={styles.headerStatLabel}>DURATION</Text>
-              <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
-            </View>
-            {elevationData.length > 2 && (
-              <>
-                <View style={styles.statSeparator} />
-                <View style={styles.elevationStat}>
-                  <ElevationSparkline 
-                    elevationData={elevationData} 
-                    totalElevationGain={totalElevationGain} 
-                    hideHeader={true}
-                  />
-                </View>
-              </>
-            )}
+          )}
           </View>
         </View>
       )}
@@ -254,13 +361,6 @@ export const MapControls: React.FC<MapControlsProps> = ({
       {!isRecording && status && (
         <View style={[styles.statusPill, { backgroundColor: status.color, top: floatingTop }]}>
           <Text style={styles.pillText}>{status.label}</Text>
-        </View>
-      )}
-
-      {isStalled && (
-        <View style={[styles.stalledWarning, { top: stalledTop }]}>
-          <Ionicons name="location-outline" size={16} color={THEME.on_primary} />
-          <Text style={styles.stalledText}>GPS STALLED / NO MOVEMENT</Text>
         </View>
       )}
 
@@ -288,7 +388,14 @@ export const MapControls: React.FC<MapControlsProps> = ({
           isRecording ? { bottom: recordingControlsBottom } : { top: floatingTop },
         ]}
       >
-        <TouchableOpacity style={styles.smallButton} onPress={resetNorth} disabled={isLocked}>
+        <TouchableOpacity
+          style={styles.smallButton}
+          onPress={resetNorth}
+          disabled={isLocked}
+          accessibilityRole="button"
+          accessibilityLabel="Reset map north"
+          accessibilityState={{ disabled: isLocked }}
+        >
           <View style={{ transform: [{ rotate: `${-mapBearing}deg` }], width: 24, height: 24, justifyContent: "center", alignItems: "center" }}>
             <View style={styles.northNeedle} />
             <View style={styles.southNeedle} />
@@ -299,11 +406,21 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={styles.smallButton} 
           onPress={() => setMapStyle(mapStyle === MapboxStyles.Outdoors ? MapboxStyles.SatelliteStreet : MapboxStyles.Outdoors)}
           disabled={isLocked}
+          accessibilityRole="button"
+          accessibilityLabel="Change map style"
+          accessibilityState={{ disabled: isLocked }}
         >
           <Ionicons name="layers" size={18} color={THEME.primary} />
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.smallButton} onPress={centerOnUser} disabled={isLocked}>
+        <TouchableOpacity
+          style={styles.smallButton}
+          onPress={centerOnUser}
+          disabled={isLocked}
+          accessibilityRole="button"
+          accessibilityLabel="Center map on my location"
+          accessibilityState={{ disabled: isLocked }}
+        >
           <Ionicons name="locate" size={18} color={THEME.primary} />
         </TouchableOpacity>
         
@@ -311,6 +428,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={styles.smallButton} 
           onPress={() => setViewMode(viewMode === "2d" ? "3d" : "2d")}
           disabled={isLocked}
+          accessibilityRole="button"
+          accessibilityLabel={viewMode === "2d" ? "Switch map to 3D view" : "Switch map to 2D view"}
+          accessibilityState={{ disabled: isLocked }}
         >
           <Ionicons name={viewMode === "2d" ? "map-outline" : "cube-outline"} size={18} color={THEME.primary} />
           <Text style={styles.viewModeText}>{viewMode.toUpperCase()}</Text>
@@ -330,6 +450,16 @@ export const MapControls: React.FC<MapControlsProps> = ({
                 if (isLocked) handleUnlock();
               }}
               delayLongPress={1500}
+              accessibilityRole="button"
+              accessibilityLabel={isLocked ? "Recording controls locked" : "Lock recording controls"}
+              accessibilityHint={isLocked
+                ? "Double tap to unlock recording controls"
+                : "Prevents accidental recorder actions"}
+              accessibilityState={{ selected: isLocked }}
+              onAccessibilityTap={() => {
+                if (isLocked) handleUnlock();
+                else setIsLocked(true);
+              }}
             >
               <Ionicons 
                 name={isLocked ? "lock-closed" : "lock-open-outline"} 
@@ -339,7 +469,14 @@ export const MapControls: React.FC<MapControlsProps> = ({
               {isLocked && <Text style={[styles.viewModeText, { color: THEME.on_primary }]}>HOLD</Text>}
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.smallButton} onPress={() => setShowStatsBox(!showStatsBox)} disabled={isLocked}>
+            <TouchableOpacity
+              style={styles.smallButton}
+              onPress={() => setShowStatsBox(!showStatsBox)}
+              disabled={isLocked}
+              accessibilityRole="button"
+              accessibilityLabel={showStatsBox ? "Hide recording statistics" : "Show recording statistics"}
+              accessibilityState={{ disabled: isLocked, expanded: showStatsBox }}
+            >
               <Ionicons name={showStatsBox ? "eye-off" : "eye"} size={18} color={THEME.primary} />
             </TouchableOpacity>
           </>
@@ -349,11 +486,26 @@ export const MapControls: React.FC<MapControlsProps> = ({
       <View style={styles.bottomControls}>
         {!isRecording && !isPlanning && !guidedRoute && (
           <View style={styles.buttonRow}>
-            <TouchableOpacity style={[styles.button, styles.startBtn]} onPress={startRecording}>
-              <Text style={styles.buttonText}>Record Hike</Text>
+            <TouchableOpacity
+              style={[styles.button, styles.startBtn, isRecorderBusy && styles.disabledButton]}
+              onPress={startRecording}
+              disabled={isRecorderBusy}
+              accessibilityRole="button"
+              accessibilityLabel={isRecorderBusy ? recorderBusyLabel : "Record a hike"}
+              accessibilityHint="Checks GPS and local storage before recording begins"
+              accessibilityState={{ disabled: isRecorderBusy }}
+            >
+              <Text style={styles.buttonText}>{isRecorderBusy ? recorderBusyLabel : "Record Hike"}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.button, styles.planBtn]} onPress={() => setIsPlanning(true)}>
-              <Text style={styles.buttonText}>Plan Route</Text>
+            <TouchableOpacity
+              style={[styles.button, styles.planBtn, isRecorderBusy && styles.disabledButton]}
+              onPress={() => setIsPlanning(true)}
+              disabled={isRecorderBusy}
+              accessibilityRole="button"
+              accessibilityLabel={isRecorderBusy ? `${recorderBusyLabel}; route planning unavailable` : "Plan a route"}
+              accessibilityState={{ disabled: isRecorderBusy }}
+            >
+              <Text style={styles.buttonText}>{isRecorderBusy ? "Please Wait" : "Plan Route"}</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -365,7 +517,13 @@ export const MapControls: React.FC<MapControlsProps> = ({
                 <Text style={[styles.premiumLabel, { color: THEME.primary }]}>PLANNING ROUTE</Text>
                 <Text style={[styles.premiumDistance, { color: THEME.on_surface }]}>{(planningStats.dist).toFixed(2)} km</Text>
               </View>
-              <TouchableOpacity onPress={() => setIsSnapToPath(!isSnapToPath)} style={[styles.snapBadge, { backgroundColor: THEME.primary }]}>
+              <TouchableOpacity
+                onPress={() => setIsSnapToPath(!isSnapToPath)}
+                style={[styles.snapBadge, { backgroundColor: THEME.primary }]}
+                accessibilityRole="switch"
+                accessibilityLabel="Use routed path"
+                accessibilityState={{ checked: isSnapToPath }}
+              >
                 <Ionicons name={isSnapToPath ? "trail-sign" : "analytics-outline"} size={14} color={THEME.on_primary} />
                 <Text style={styles.snapText}>{isSnapToPath ? "ROUTED PATH" : "DIRECT PATH"}</Text>
               </TouchableOpacity>
@@ -381,13 +539,28 @@ export const MapControls: React.FC<MapControlsProps> = ({
             )}
 
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={styles.secondaryBtn} onPress={onCancelPlanning}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={onCancelPlanning}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel route planning"
+              >
                 <Text style={styles.secondaryBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.secondaryBtn} onPress={undoPlanning}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={undoPlanning}
+                accessibilityRole="button"
+                accessibilityLabel="Undo last waypoint"
+              >
                 <Ionicons name="arrow-undo" size={20} color={THEME.primary} />
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.primaryBtn, { backgroundColor: THEME.primary }]} onPress={onSaveRoute}>
+              <TouchableOpacity
+                style={[styles.primaryBtn, { backgroundColor: THEME.primary }]}
+                onPress={onSaveRoute}
+                accessibilityRole="button"
+                accessibilityLabel="Save planned route"
+              >
                 <Text style={styles.primaryBtnText}>Save Route</Text>
               </TouchableOpacity>
             </View>
@@ -406,50 +579,32 @@ export const MapControls: React.FC<MapControlsProps> = ({
               </View>
             </View>
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={styles.secondaryBtn} onPress={() => setGuidedRoute(null)}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={() => setGuidedRoute(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel guided hike"
+              >
                 <Text style={styles.secondaryBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.button, { backgroundColor: THEME.success }]} onPress={startRecording}>
-                <Text style={styles.buttonText}>Start Hike</Text>
+              <TouchableOpacity
+                style={[
+                  styles.button,
+                  { backgroundColor: THEME.success },
+                  isRecorderBusy && styles.disabledButton,
+                ]}
+                onPress={startRecording}
+                disabled={isRecorderBusy}
+                accessibilityRole="button"
+                accessibilityLabel={isRecorderBusy ? recorderBusyLabel : "Start guided hike"}
+                accessibilityState={{ disabled: isRecorderBusy }}
+              >
+                <Text style={styles.buttonText}>{isRecorderBusy ? recorderBusyLabel : "Start Hike"}</Text>
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {guidedRoute && isRecording && (
-          <View style={styles.guidedTrackingPanel}>
-            <View style={styles.guidedTrackingRow}>
-              <Text style={styles.guidedTrackingLabel}>Trail Left</Text>
-              <Text style={styles.guidedTrackingValue}>
-                {(guidedRemainingDistanceKm || 0).toFixed(2)} km
-              </Text>
-            </View>
-            <View style={styles.guidedTrackingRow}>
-              <Text style={styles.guidedTrackingLabel}>Progress</Text>
-              <Text style={styles.guidedTrackingValue}>{Math.round(guidedProgressPercent || 0)}%</Text>
-            </View>
-            {guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined && (
-              <View style={styles.guidedTrackingRow}>
-                <Text style={styles.guidedTrackingLabel}>Distance To Trail</Text>
-                <Text style={styles.guidedTrackingValue}>{Math.round(guidedDistanceToRouteM)} m</Text>
-              </View>
-            )}
-            {isOffRoute && (
-              <View style={styles.offRouteRow}>
-                <View style={styles.offRouteBadge}>
-                  <Ionicons name="warning-outline" size={14} color={THEME.on_primary} />
-                  <Text style={styles.offRouteText}>Off Trail</Text>
-                </View>
-                {recenterGuidedRoute && (
-                  <TouchableOpacity style={styles.rejoinButton} onPress={recenterGuidedRoute}>
-                    <Ionicons name="map-outline" size={14} color={THEME.primary} />
-                    <Text style={styles.rejoinButtonText}>Back To Trail</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            )}
-          </View>
-        )}
       </View>
     </>
   );
@@ -535,16 +690,32 @@ const styles = StyleSheet.create({
     elevation: 10,
     borderWidth: 1,
     borderColor: THEME.outline_variant,
+    zIndex: 30,
   },
   recordingHeader: {
     left: 16,
     right: 16,
+  },
+  recordingBottomStack: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    gap: 12,
+    zIndex: 30,
+  },
+  recordingHeaderStacked: {
+    position: "relative",
+    left: 0,
+    right: 0,
   },
   headerTopRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 16,
+  },
+  headerTopRowCompact: {
+    marginBottom: 0,
   },
   headerLeft: {
     flexDirection: "row",
@@ -571,9 +742,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     justifyContent: "center",
     alignItems: "center",
     elevation: 2,
@@ -634,27 +805,6 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     letterSpacing: 0.8,
     textTransform: "uppercase"
-  },
-  stalledWarning: {
-    position: "absolute",
-    alignSelf: "center",
-    backgroundColor: THEME.error,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: THEME.radius.full,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    shadowColor: THEME.error,
-    shadowOpacity: 0.3,
-    shadowRadius: 5,
-    elevation: 5,
-  },
-  stalledText: {
-    color: THEME.on_primary,
-    fontSize: 10,
-    fontFamily: THEME.fonts.title,
-    fontWeight: "800",
   },
   statsOverlay: { 
     position: "absolute", 
@@ -750,6 +900,7 @@ const styles = StyleSheet.create({
   },
   startBtn: { backgroundColor: THEME.success },
   planBtn: { backgroundColor: THEME.primary },
+  disabledButton: { opacity: 0.55 },
   stopBtn: { backgroundColor: THEME.error },
   discardBtn: { backgroundColor: THEME.outline_variant },
   buttonText: { 
