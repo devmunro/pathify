@@ -75,6 +75,7 @@ export default function MapScreen() {
   }, []);
 
   const {
+    isRecorderHydrating,
     isRecording,
     isPaused,
     setIsPaused,
@@ -90,6 +91,7 @@ export default function MapScreen() {
     updateOperationalState,
     recordingHike,
     recordingPoints,
+    recordingState,
   } = useHikeRecording();
 
   const canonicalRecordedRoute = useMemo<number[][]>(
@@ -476,12 +478,16 @@ export default function MapScreen() {
   };
 
   const status = useMemo(() => {
+    if (isRecorderHydrating) return { label: "RESTORING", color: THEME.secondary };
+    if (recordingState.lifecycle === "interrupted") {
+      return { label: "INTERRUPTED", color: THEME.error };
+    }
     if (isPaused) return { label: "PAUSED", color: THEME.secondary };
     if (isRecording) return { label: "RECORDING", color: THEME.success };
     if (isPlanning) return { label: "PLANNING", color: THEME.secondary };
     if (guidedRoute) return { label: "GUIDED TOUR", color: THEME.secondary };
     return null;
-  }, [guidedRoute, isPaused, isPlanning, isRecording]);
+  }, [guidedRoute, isPaused, isPlanning, isRecorderHydrating, isRecording, recordingState.lifecycle]);
 
   const onCancelPlanning = () => {
     resetPlanning();
@@ -515,7 +521,7 @@ export default function MapScreen() {
 
   return (
     <View style={styles.container}>
-      {isRecording && !isPaused ? <RecordingKeepAwake /> : null}
+      {recordingState.lifecycle === "recording" && !isRecorderHydrating ? <RecordingKeepAwake /> : null}
       <StatusBar style="dark" backgroundColor={THEME.surface} />
       <MapView
         ref={mapRef}

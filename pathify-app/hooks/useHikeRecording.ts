@@ -11,6 +11,8 @@ export function useHikeRecording() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const {
+    isRecorderHydrating,
+    recoveredCompletionId,
     isRecording,
     isPaused,
     isLocked,
@@ -59,6 +61,8 @@ export function useHikeRecording() {
   };
 
   return {
+    isRecorderHydrating,
+    recoveredCompletionId,
     isRecording,
     isPaused,
     isLocked,

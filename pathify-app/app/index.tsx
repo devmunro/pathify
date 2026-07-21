@@ -7,10 +7,10 @@ import { useHike } from "@/context/HikeContext";
 export default function Index() {
   const router = useRouter();
   const { isAuthenticated, isHydrating } = useAuth();
-  const { isRecording, isLocked } = useHike();
+  const { isRecorderHydrating, isRecording, isLocked } = useHike();
 
   useEffect(() => {
-    if (isHydrating) {
+    if (isHydrating || isRecorderHydrating) {
       return;
     }
 
@@ -25,7 +25,7 @@ export default function Index() {
     }, 50);
 
     return () => clearTimeout(timer);
-  }, [isAuthenticated, isHydrating, isLocked, isRecording, router]);
+  }, [isAuthenticated, isHydrating, isLocked, isRecorderHydrating, isRecording, router]);
 
   return (
     <AuthLoadingScreen label="Restoring your Pathify session..." />

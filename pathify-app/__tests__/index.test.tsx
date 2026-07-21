@@ -27,7 +27,7 @@ describe("app index navigation", () => {
     const { useAuth } = jest.requireMock("@/context/AuthContext");
     const { useHike } = jest.requireMock("@/context/HikeContext");
     useAuth.mockReturnValue({ isAuthenticated: true, isHydrating: false });
-    useHike.mockReturnValue({ isRecording: false, isLocked: false });
+    useHike.mockReturnValue({ isRecorderHydrating: false, isRecording: false, isLocked: false });
 
     render(<Index />);
     jest.runAllTimers();
@@ -39,7 +39,7 @@ describe("app index navigation", () => {
     const { useAuth } = jest.requireMock("@/context/AuthContext");
     const { useHike } = jest.requireMock("@/context/HikeContext");
     useAuth.mockReturnValue({ isAuthenticated: false, isHydrating: false });
-    useHike.mockReturnValue({ isRecording: false, isLocked: false });
+    useHike.mockReturnValue({ isRecorderHydrating: false, isRecording: false, isLocked: false });
 
     render(<Index />);
     jest.runAllTimers();
@@ -51,11 +51,23 @@ describe("app index navigation", () => {
     const { useAuth } = jest.requireMock("@/context/AuthContext");
     const { useHike } = jest.requireMock("@/context/HikeContext");
     useAuth.mockReturnValue({ isAuthenticated: true, isHydrating: false });
-    useHike.mockReturnValue({ isRecording: true, isLocked: false });
+    useHike.mockReturnValue({ isRecorderHydrating: false, isRecording: true, isLocked: false });
 
     render(<Index />);
     jest.runAllTimers();
 
     expect(mockReplace).toHaveBeenCalledWith("/(tabs)/map");
+  });
+
+  it("does not choose a destination before recorder reconciliation completes", () => {
+    const { useAuth } = jest.requireMock("@/context/AuthContext");
+    const { useHike } = jest.requireMock("@/context/HikeContext");
+    useAuth.mockReturnValue({ isAuthenticated: true, isHydrating: false });
+    useHike.mockReturnValue({ isRecorderHydrating: true, isRecording: false, isLocked: false });
+
+    render(<Index />);
+    jest.runAllTimers();
+
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 });

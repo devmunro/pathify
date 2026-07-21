@@ -88,6 +88,19 @@ describe("durable pause/resume coordinator", () => {
     expect(harness.isRunning()).toBe(true);
   });
 
+  it("compare-and-sets an Interrupted recovery resume from its actual durable lifecycle", async () => {
+    const harness = createHarness({ running: false });
+
+    await expect(resumeDurableRecording(harness.dependencies, "interrupted")).resolves.toBe("applied");
+
+    expect(harness.events[0]).toMatchObject({
+      eventType: "resumed",
+      lifecycleFrom: "interrupted",
+      lifecycleTo: "recording",
+      nextSegmentId: "segment-2",
+    });
+  });
+
   it("restores a running task when the durable pause commit fails", async () => {
     const harness = createHarness({ running: true, failDurable: true });
 

@@ -9,7 +9,7 @@ import { THEME } from "../../constants/Theme";
 
 export default function TabsLayout() {
   const { isAuthenticated, isHydrating } = useAuth();
-  const { isRecording, isLocked } = useHike();
+  const { isRecorderHydrating, isRecording, isLocked } = useHike();
   const tabBarStyle = isRecording
     ? { display: "none" as const }
     : {
@@ -20,7 +20,7 @@ export default function TabsLayout() {
         paddingTop: 10,
       };
 
-  if (isHydrating) {
+  if (isHydrating || isRecorderHydrating) {
     return null;
   }
 

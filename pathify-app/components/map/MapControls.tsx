@@ -196,7 +196,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
                     ]} 
                   />
                 )}
-                <Text style={styles.pillTextSmall}>{isPaused ? "PAUSED" : "RECORDING"}</Text>
+                <Text style={styles.pillTextSmall}>{status?.label ?? (isPaused ? "PAUSED" : "RECORDING")}</Text>
               </View>
             </View>
             <View style={styles.headerButtons}>

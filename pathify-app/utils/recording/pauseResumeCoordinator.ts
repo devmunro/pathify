@@ -109,7 +109,8 @@ export async function pauseDurableRecording(
  * inactive evidence and cannot bridge the paused interval.
  */
 export async function resumeDurableRecording(
-  dependencies: PauseResumeCoordinatorDependencies
+  dependencies: PauseResumeCoordinatorDependencies,
+  lifecycleFrom: "paused" | "interrupted" = "paused"
 ): Promise<PauseResumeTransitionResult> {
   try {
     await dependencies.location.startBackgroundUpdates();
@@ -128,7 +129,7 @@ export async function resumeDurableRecording(
     return await dependencies.repository.recordPauseResumeTransition({
       id: dependencies.createId("event"),
       eventType: "resumed",
-      lifecycleFrom: "paused",
+      lifecycleFrom,
       lifecycleTo: "recording",
       occurredAt: at,
       recordedAt: at,

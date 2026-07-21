@@ -221,8 +221,11 @@ type LocalPointRow = {
 };
 
 type LocalSegmentEventRow = Pick<MetricEvent, "eventType" | "occurredAt"> & {
+  event_order?: number;
+  segment_id?: string;
   event_type: MetricEvent["eventType"];
   occurred_at: string;
+  metadata_json?: string;
 };
 
 type LocalSummaryRow = {
@@ -247,6 +250,20 @@ export type LocalHikeSnapshot = {
 
 export type RecoveredRecording = LocalHikeSnapshot & {
   session: ActiveRecordingSession;
+  lastReceivedAt: string | null;
+  lastLifecycleEventAt: string | null;
+  recordingIntervalStartedAt: string | null;
+  lastCurrentSegmentReceivedAt: string | null;
+  sequenceGapHighWater: number | null;
+  sequenceGapFingerprint: string | null;
+  sequenceGapDetected: boolean;
+};
+
+export type RecordingRecoveryOptions = {
+  recoveredAt?: string;
+  fallbackDeviceSessionId?: string;
+  fallbackSegmentId?: string;
+  ownerId?: string;
 };
 
 export class MissingActiveRecordingSessionError extends Error {
@@ -298,6 +315,13 @@ export class RejectedInitialLocationError extends Error {
   constructor(reason: string | null) {
     super(`The initial recording location was rejected${reason ? `: ${reason}` : "."}`);
     this.name = "RejectedInitialLocationError";
+  }
+}
+
+export class ActiveRecordingRecoveryConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ActiveRecordingRecoveryConflictError";
   }
 }
 
@@ -672,147 +696,252 @@ export class RecordingRepository {
 
   /** Reads SQLite records through the canonical v1 DTO boundary used by UI. */
   async getHikeSnapshot(hikeId: string, asOf = new Date().toISOString()): Promise<LocalHikeSnapshot | null> {
-    const hike = await this.database.getFirstAsync<LocalHikeRow>(
-      `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
-        started_at, finished_at, latest_sequence, created_at, updated_at
-       FROM hikes WHERE client_hike_id = ?`,
-      hikeId
-    );
-    if (!hike) return null;
+    return readHikeSnapshot(this.database, hikeId, asOf);
+  }
 
-    const [pointRows, eventRows, summaryRow] = await Promise.all([
-      this.database.getAllAsync<LocalPointRow>(
+  /** Rebuilds the durable working checkpoint under the same writer lock used by callbacks. */
+  async recoverActiveRecording(options: RecordingRecoveryOptions = {}): Promise<RecoveredRecording | null> {
+    const recoveredAt = options.recoveredAt ?? new Date().toISOString();
+    let checkpoint: {
+      snapshot: LocalHikeSnapshot;
+      session: ActiveRecordingSession;
+      lastReceivedAt: string | null;
+      lastLifecycleEventAt: string | null;
+      recordingIntervalStartedAt: string | null;
+      lastCurrentSegmentReceivedAt: string | null;
+      sequenceGapHighWater: number | null;
+      sequenceGapFingerprint: string | null;
+      sequenceGapDetected: boolean;
+    } | null = null;
+
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const ownerClause = options.ownerId === undefined ? "" : " AND owner_id = ?";
+      const activeRows = await transaction.getAllAsync<Pick<
+        LocalHikeRow,
+        "client_hike_id" | "lifecycle" | "latest_sequence" | "updated_at"
+      >>(
+        `SELECT client_hike_id, lifecycle, latest_sequence, updated_at FROM hikes
+         WHERE lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
+         ${ownerClause}
+         ORDER BY started_at DESC LIMIT 2`,
+        ...(options.ownerId === undefined ? [] : [options.ownerId])
+      );
+      const currentSession = await this.getActiveSession(transaction);
+      if (activeRows.length === 0) {
+        if (currentSession) {
+          const referencedHike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle" | "owner_id">>(
+            "SELECT lifecycle, owner_id FROM hikes WHERE client_hike_id = ?",
+            currentSession.hikeId
+          );
+          const referencedIsActive = referencedHike
+            && ["preparing", "recording", "paused", "interrupted"].includes(referencedHike.lifecycle);
+          const belongsToRequestedOwner = options.ownerId === undefined
+            || referencedHike?.owner_id === options.ownerId;
+          if (!referencedIsActive || belongsToRequestedOwner) {
+            const removed = await transaction.runAsync(
+              "DELETE FROM local_database_metadata WHERE key = ?",
+              ACTIVE_RECORDING_SESSION_KEY
+            );
+            if (removed.changes !== 1) throw new MissingActiveRecordingSessionError();
+          }
+        }
+        return;
+      }
+      if (activeRows.length > 1) {
+        throw new ActiveRecordingRecoveryConflictError("Multiple durable active hikes require explicit repair.");
+      }
+
+      const active = activeRows[0];
+      if (currentSession && currentSession.hikeId !== active.client_hike_id) {
+        throw new ActiveRecordingRecoveryConflictError(
+          `Active session ${currentSession.hikeId} conflicts with durable hike ${active.client_hike_id}.`
+        );
+      }
+      if (active.lifecycle === "preparing" && currentSession?.pendingOperation?.type !== "start") {
+        throw new ActiveRecordingRecoveryConflictError("A Preparing hike is missing its pending start operation.");
+      }
+      if (currentSession?.pendingOperation?.type === "start" && active.lifecycle !== "preparing") {
+        throw new ActiveRecordingRecoveryConflictError("A pending start operation no longer references Preparing.");
+      }
+      if (
+        currentSession?.pendingOperation?.type === "finish"
+        && currentSession.pendingOperation.priorLifecycle !== active.lifecycle
+      ) {
+        throw new ActiveRecordingRecoveryConflictError("A pending finish operation has a stale prior lifecycle.");
+      }
+
+      const pointRows = await transaction.getAllAsync<LocalPointRow>(
         `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
           observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
           accepted, rejection_reason, processing_version
          FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
-        hikeId
-      ),
-      this.database.getAllAsync<LocalSegmentEventRow>(
-        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
-        hikeId
-      ),
-      this.database.getFirstAsync<LocalSummaryRow>(
-        `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
-          elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
-          metric_version_json, updated_at
-         FROM hike_summaries WHERE hike_id = ?`,
-        hikeId
-      ),
-    ]);
-    const points = pointRows.map(toPointDto);
-    const metricEvents = eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at }));
-    const duration = calculateDurationMetrics(metricEvents, hike.finished_at ?? asOf);
-    const acceptedPointCount = points.filter((point) => point.accepted === true).length;
-    const lastAcceptedPoint = points.filter((point) => point.accepted).at(-1);
-    const useCheckpoint = summaryRow !== null
-      && summaryRow.point_count === acceptedPointCount
-      && summaryUsesCurrentAlgorithms(summaryRow.metric_version_json, lastAcceptedPoint?.sequence ?? null);
-    const calculatedMetrics = useCheckpoint
-      ? null
-      : calculateCumulativeMetrics(points.map(toMetricPoint), metricEvents, hike.finished_at ?? asOf);
-    const distanceM = useCheckpoint ? summaryRow.distance_m : (calculatedMetrics?.distanceM ?? 0);
-    const elevationGainM = useCheckpoint ? summaryRow.elevation_gain_m : (calculatedMetrics?.elevationGainM ?? 0);
-    const elevationLossM = useCheckpoint ? summaryRow.elevation_loss_m : (calculatedMetrics?.elevationLossM ?? 0);
-    const highestAltitudeM = useCheckpoint ? summaryRow.highest_altitude_m : (calculatedMetrics?.highestAltitudeM ?? null);
-    const lowestAltitudeM = useCheckpoint ? summaryRow.lowest_altitude_m : (calculatedMetrics?.lowestAltitudeM ?? null);
-
-    return {
-      hike: {
-        schema_version: 1,
-        id: hike.server_hike_id,
-        client_hike_id: hike.client_hike_id,
-        owner_id: hike.owner_id ?? "local-device",
-        route_id: hike.route_id,
-        route_version: null,
-        title: hike.title,
-        notes: hike.notes,
-        lifecycle: hike.lifecycle,
-        start_time: hike.started_at,
-        end_time: hike.finished_at,
-        metrics: {
-          schema_version: 1,
-          state: summaryRow?.metric_state ?? "provisional",
-          distance_m: distanceM,
-          elapsed_time_s: duration.elapsedTimeS,
-          moving_time_s: duration.movingTimeS,
-          paused_time_s: duration.pausedTimeS,
-          elevation_gain_m: elevationGainM,
-          elevation_loss_m: elevationLossM,
-          highest_altitude_m: highestAltitudeM,
-          lowest_altitude_m: lowestAltitudeM,
-          point_count: acceptedPointCount,
-          version: {
-            distance_algorithm: DISTANCE_ALGORITHM_VERSION,
-            elevation_algorithm: ELEVATION_ALGORITHM_VERSION,
-            elevation_source: "device",
-            moving_time_algorithm: MOVING_TIME_ALGORITHM_VERSION,
-            simplification_algorithm: "none-v1",
-            calculated_at: asOf,
-            point_sequence: lastAcceptedPoint?.sequence ?? null,
-          },
-        },
-        latest_sequence: hike.latest_sequence >= 0 ? hike.latest_sequence : null,
-        terrain_tags: [],
-        created_at: hike.created_at,
-        updated_at: hike.updated_at,
-      },
-      points,
-    };
-  }
-
-  /** Rebuilds a native recording checkpoint after an app process interruption. */
-  async recoverActiveRecording(): Promise<RecoveredRecording | null> {
-    const active = await this.database.getFirstAsync<Pick<LocalHikeRow, "client_hike_id">>(
-      `SELECT client_hike_id FROM hikes
-       WHERE lifecycle IN ('recording', 'paused')
-       ORDER BY started_at DESC LIMIT 1`
-    );
-    if (!active) return null;
-
-    const snapshot = await this.getHikeSnapshot(active.client_hike_id);
-    if (!snapshot) return null;
-
-    const currentSession = await this.getActiveSession(this.database);
-    const lastPoint = snapshot.points.at(-1);
-    const lastAcceptedPoint = snapshot.points.filter((point) => point.accepted === true).at(-1);
-    const lastObservedPoint = snapshot.points
-      .filter((point) => !["invalid_timestamp", "implausible_timestamp"].includes(point.rejection_reason ?? ""))
-      .filter((point) => Number.isFinite(Date.parse(point.observed_at)))
-      .sort((left, right) => Date.parse(left.observed_at) - Date.parse(right.observed_at))
-      .at(-1);
-    const matchingSession = currentSession?.hikeId === active.client_hike_id ? currentSession : null;
-    const session: ActiveRecordingSession = {
-      hikeId: active.client_hike_id,
-      deviceSessionId: matchingSession?.deviceSessionId
+        active.client_hike_id
+      );
+      const recoveryEvents = await transaction.getAllAsync<LocalSegmentEventRow>(
+        `SELECT rowid AS event_order, segment_id, event_type, occurred_at, metadata_json FROM segment_events
+         WHERE hike_id = ? ORDER BY event_order ASC`,
+        active.client_hike_id
+      );
+      const lastPoint = pointRows.at(-1);
+      const lastResumedEvent = recoveryEvents
+        .filter((event) => event.event_type === "resumed" && event.segment_id)
+        .at(-1);
+      const lastResumedSegmentId = lastResumedEvent?.segment_id;
+      const deviceSessionId = currentSession?.deviceSessionId
         ?? lastPoint?.device_session_id
-        ?? `recovered-${active.client_hike_id}`,
-      segmentId: matchingSession?.segmentId
-        ?? lastPoint?.segment_id
-        ?? `recovered-${active.client_hike_id}`,
-      nextSequence: Math.max(matchingSession?.nextSequence ?? 0, (lastPoint?.sequence ?? -1) + 1),
-      lastObservedAt: lastObservedPoint?.observed_at,
-      lastObservedPoint: lastObservedPoint
-        ? {
-            latitude: lastObservedPoint.lat,
-            longitude: lastObservedPoint.lng,
-            observedAt: lastObservedPoint.observed_at,
-          }
-        : undefined,
-      lastAcceptedPoint: lastAcceptedPoint
-        ? {
-            latitude: lastAcceptedPoint.lat,
-            longitude: lastAcceptedPoint.lng,
-            observedAt: lastAcceptedPoint.observed_at,
-            speedMps: lastAcceptedPoint.speed_m_s,
-          }
-        : undefined,
-      metricProcessorVersion: matchingSession?.metricProcessorVersion,
-      metricAccumulator: matchingSession?.metricAccumulator,
-      pendingOperation: matchingSession?.pendingOperation,
+        ?? options.fallbackDeviceSessionId;
+      const latestPointAt = latestValidTimestamp(
+        lastPoint ? [lastPoint.observed_at, lastPoint.received_at] : []
+      );
+      const reconstructedSegmentId = lastResumedSegmentId && lastPoint
+        ? Date.parse(latestPointAt ?? "") >= Date.parse(lastResumedEvent?.occurred_at ?? "")
+          ? lastPoint.segment_id
+          : lastResumedSegmentId
+        : (lastResumedSegmentId ?? lastPoint?.segment_id);
+      const segmentId = currentSession?.segmentId
+        ?? reconstructedSegmentId
+        ?? options.fallbackSegmentId;
+      if (!deviceSessionId || !segmentId) {
+        throw new ActiveRecordingRecoveryConflictError("Recovery cannot invent missing session or segment identity.");
+      }
+      const durableDeviceSessionIds = new Set(pointRows.map((point) => point.device_session_id));
+      if (durableDeviceSessionIds.size > 1 || (
+        durableDeviceSessionIds.size === 1
+        && !durableDeviceSessionIds.has(deviceSessionId)
+      )) {
+        throw new ActiveRecordingRecoveryConflictError("Recovery found conflicting device-session namespaces.");
+      }
+
+      const lastAcceptedPoint = pointRows.filter((point) => point.accepted === 1).at(-1);
+      const lastObservedPoint = pointRows
+        .filter((point) => !["invalid_timestamp", "implausible_timestamp"].includes(point.rejection_reason ?? ""))
+        .filter((point) => Number.isFinite(Date.parse(point.observed_at)))
+        .sort((left, right) => Date.parse(left.observed_at) - Date.parse(right.observed_at))
+        .at(-1);
+      const persistedNextSequence = (lastPoint?.sequence ?? -1) + 1;
+      const durableNextSequence = active.latest_sequence + 1;
+      const nextSequence = Math.max(
+        currentSession?.nextSequence ?? 0,
+        persistedNextSequence,
+        durableNextSequence
+      );
+      const sequenceGapHighWater = calculateSequenceGapHighWater(pointRows, nextSequence - 1);
+      const sequenceGapFingerprint = sequenceGapHighWater === null
+        ? null
+        : createSequenceGapFingerprint(deviceSessionId, sequenceGapHighWater);
+      const acknowledgedSequenceGapHighWater = recoveryEvents
+        .filter((event, eventIndex) => (
+          event.event_type === "interrupted"
+          && eventMetadataReason(event) === "durable_sequence_gap"
+          && recoveryEvents.some((candidate, candidateIndex) => (
+            candidate.event_type === "resumed"
+            && eventOrder(candidate, candidateIndex) > eventOrder(event, eventIndex)
+          ))
+        ))
+        .map((event) => eventSequenceGapHighWater(event, deviceSessionId))
+        .filter((value): value is number => value !== null)
+        .reduce<number | null>((highest, value) => highest === null ? value : Math.max(highest, value), null);
+      const sequenceGapDetected = sequenceGapHighWater !== null
+        && (acknowledgedSequenceGapHighWater === null || sequenceGapHighWater > acknowledgedSequenceGapHighWater);
+      const metricAccumulator = pointRows
+        .map(toPointDto)
+        .map(toMetricPoint)
+        .reduce(accumulateMetricPoint, initialMetricAccumulator());
+      const session: ActiveRecordingSession = {
+        hikeId: active.client_hike_id,
+        deviceSessionId,
+        segmentId,
+        nextSequence,
+        lastObservedAt: lastObservedPoint?.observed_at,
+        lastObservedPoint: lastObservedPoint
+          ? {
+              latitude: lastObservedPoint.latitude,
+              longitude: lastObservedPoint.longitude,
+              observedAt: lastObservedPoint.observed_at,
+            }
+          : undefined,
+        lastAcceptedPoint: lastAcceptedPoint
+          ? {
+              latitude: lastAcceptedPoint.latitude,
+              longitude: lastAcceptedPoint.longitude,
+              observedAt: lastAcceptedPoint.observed_at,
+              speedMps: lastAcceptedPoint.speed_m_s,
+            }
+          : undefined,
+        metricProcessorVersion: METRIC_PROCESSOR_VERSION,
+        metricAccumulator,
+        pendingOperation: currentSession?.pendingOperation,
+      };
+
+      const updatedSummary = await transaction.runAsync(
+        `UPDATE hike_summaries SET distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+          highest_altitude_m = ?, lowest_altitude_m = ?, point_count = ?, metric_state = 'provisional',
+          metric_version_json = ?, updated_at = ? WHERE hike_id = ?`,
+        metricAccumulator.distanceM,
+        metricAccumulator.elevationGainM,
+        metricAccumulator.elevationLossM,
+        metricAccumulator.highestAltitudeM,
+        metricAccumulator.lowestAltitudeM,
+        metricAccumulator.pointCount,
+        JSON.stringify(metricVersion(recoveredAt, metricAccumulator.lastAcceptedSequence)),
+        recoveredAt,
+        active.client_hike_id
+      );
+      if (updatedSummary.changes !== 1) {
+        throw new ActiveRecordingRecoveryConflictError("The active hike has no durable metric checkpoint.");
+      }
+      if (active.latest_sequence < (lastPoint?.sequence ?? -1)) {
+        const repairedHike = await transaction.runAsync(
+          "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+          lastPoint?.sequence ?? -1,
+          recoveredAt,
+          active.client_hike_id
+        );
+        if (repairedHike.changes !== 1) throw new MissingActiveHikeError(active.client_hike_id);
+      }
+      const writtenCheckpoint = await transaction.runAsync(
+        `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ACTIVE_RECORDING_SESSION_KEY,
+        JSON.stringify(session),
+        recoveredAt
+      );
+      if (writtenCheckpoint.changes !== 1) throw new MissingActiveRecordingSessionError();
+      const snapshot = await readHikeSnapshot(transaction, active.client_hike_id, recoveredAt);
+      if (!snapshot) throw new MissingActiveHikeError(active.client_hike_id);
+      checkpoint = {
+        snapshot,
+        session,
+        lastReceivedAt: lastPoint?.received_at ?? null,
+        lastLifecycleEventAt: latestValidTimestamp(recoveryEvents.map((event) => event.occurred_at)),
+        recordingIntervalStartedAt: recoveryEvents
+          .filter((event) => ["recording_started", "resumed"].includes(event.event_type))
+          .at(-1)?.occurred_at ?? null,
+        lastCurrentSegmentReceivedAt: latestValidTimestamp(
+          pointRows
+            .filter((point) => point.segment_id === segmentId)
+            .map((point) => point.received_at)
+        ),
+        sequenceGapHighWater,
+        sequenceGapFingerprint,
+        sequenceGapDetected,
+      };
+    });
+
+    if (!checkpoint) return null;
+    const stableCheckpoint = checkpoint as {
+      snapshot: LocalHikeSnapshot;
+      session: ActiveRecordingSession;
+      lastReceivedAt: string | null;
+      lastLifecycleEventAt: string | null;
+      recordingIntervalStartedAt: string | null;
+      lastCurrentSegmentReceivedAt: string | null;
+      sequenceGapHighWater: number | null;
+      sequenceGapFingerprint: string | null;
+      sequenceGapDetected: boolean;
     };
-    await this.activateRecordingSession(session, snapshot.hike.updated_at);
-    return { ...snapshot, session };
+    const { snapshot, ...recoveryFields } = stableCheckpoint;
+    return { ...snapshot, ...recoveryFields };
   }
 
   /** Permanently removes a non-active local draft and all its bounded children. */
@@ -928,12 +1057,7 @@ export class RecordingRepository {
         last.receivedAt,
         last.hikeId
       );
-      await transaction.runAsync(
-        "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
-        JSON.stringify(session),
-        last.receivedAt,
-        ACTIVE_RECORDING_SESSION_KEY
-      );
+      await writeActiveSession(transaction, session, last.receivedAt);
     });
 
     return persisted;
@@ -1093,15 +1217,20 @@ export class RecordingRepository {
     );
     if (!row) return null;
 
+    let session: ActiveRecordingSession;
     try {
-      const session = JSON.parse(row.value) as ActiveRecordingSession;
-      if (!session.hikeId || !session.deviceSessionId || !session.segmentId || !Number.isInteger(session.nextSequence)) {
-        return null;
-      }
-      return session;
-    } catch {
-      return null;
+      session = JSON.parse(row.value) as ActiveRecordingSession;
+    } catch (error) {
+      throw new ActiveRecordingRecoveryConflictError(`The active recording checkpoint is not valid JSON: ${String(error)}`);
     }
+    const validIdentity = typeof session.hikeId === "string" && session.hikeId.trim().length > 0
+      && typeof session.deviceSessionId === "string" && session.deviceSessionId.trim().length > 0
+      && typeof session.segmentId === "string" && session.segmentId.trim().length > 0
+      && Number.isInteger(session.nextSequence) && session.nextSequence >= 0;
+    if (!validIdentity || !isValidPendingOperation(session.pendingOperation)) {
+      throw new ActiveRecordingRecoveryConflictError("The active recording checkpoint has an invalid runtime shape.");
+    }
+    return session;
   }
 
   private async deletePrunableHike(transaction: RecordingTransaction, hikeId: string): Promise<boolean> {
@@ -1121,6 +1250,161 @@ export class RecordingRepository {
     await transaction.runAsync("DELETE FROM hikes WHERE client_hike_id = ?", hikeId);
     return true;
   }
+}
+
+async function readHikeSnapshot(
+  source: Pick<RecordingTransaction, "getFirstAsync" | "getAllAsync">,
+  hikeId: string,
+  asOf: string
+): Promise<LocalHikeSnapshot | null> {
+  const hike = await source.getFirstAsync<LocalHikeRow>(
+    `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
+      started_at, finished_at, latest_sequence, created_at, updated_at
+     FROM hikes WHERE client_hike_id = ?`,
+    hikeId
+  );
+  if (!hike) return null;
+
+  const pointRows = await source.getAllAsync<LocalPointRow>(
+    `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
+      observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
+      accepted, rejection_reason, processing_version
+     FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+    hikeId
+  );
+  const eventRows = await source.getAllAsync<LocalSegmentEventRow>(
+    "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+    hikeId
+  );
+  const summaryRow = await source.getFirstAsync<LocalSummaryRow>(
+    `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
+      elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
+      metric_version_json, updated_at FROM hike_summaries WHERE hike_id = ?`,
+    hikeId
+  );
+  const points = pointRows.map(toPointDto);
+  const metricEvents = eventRows.map((event) => ({ eventType: event.event_type, occurredAt: event.occurred_at }));
+  const duration = calculateDurationMetrics(metricEvents, hike.finished_at ?? asOf);
+  const acceptedPointCount = points.filter((point) => point.accepted === true).length;
+  const lastAcceptedPoint = points.filter((point) => point.accepted).at(-1);
+  const useCheckpoint = summaryRow !== null
+    && summaryRow.point_count === acceptedPointCount
+    && summaryUsesCurrentAlgorithms(summaryRow.metric_version_json, lastAcceptedPoint?.sequence ?? null);
+  const calculatedMetrics = useCheckpoint
+    ? null
+    : calculateCumulativeMetrics(points.map(toMetricPoint), metricEvents, hike.finished_at ?? asOf);
+  const distanceM = useCheckpoint ? summaryRow.distance_m : (calculatedMetrics?.distanceM ?? 0);
+  const elevationGainM = useCheckpoint ? summaryRow.elevation_gain_m : (calculatedMetrics?.elevationGainM ?? 0);
+  const elevationLossM = useCheckpoint ? summaryRow.elevation_loss_m : (calculatedMetrics?.elevationLossM ?? 0);
+  const highestAltitudeM = useCheckpoint ? summaryRow.highest_altitude_m : (calculatedMetrics?.highestAltitudeM ?? null);
+  const lowestAltitudeM = useCheckpoint ? summaryRow.lowest_altitude_m : (calculatedMetrics?.lowestAltitudeM ?? null);
+
+  return {
+    hike: {
+      schema_version: 1,
+      id: hike.server_hike_id,
+      client_hike_id: hike.client_hike_id,
+      owner_id: hike.owner_id ?? "local-device",
+      route_id: hike.route_id,
+      route_version: null,
+      title: hike.title,
+      notes: hike.notes,
+      lifecycle: hike.lifecycle,
+      start_time: hike.started_at,
+      end_time: hike.finished_at,
+      metrics: {
+        schema_version: 1,
+        state: summaryRow?.metric_state ?? "provisional",
+        distance_m: distanceM,
+        elapsed_time_s: duration.elapsedTimeS,
+        moving_time_s: duration.movingTimeS,
+        paused_time_s: duration.pausedTimeS,
+        elevation_gain_m: elevationGainM,
+        elevation_loss_m: elevationLossM,
+        highest_altitude_m: highestAltitudeM,
+        lowest_altitude_m: lowestAltitudeM,
+        point_count: acceptedPointCount,
+        version: {
+          distance_algorithm: DISTANCE_ALGORITHM_VERSION,
+          elevation_algorithm: ELEVATION_ALGORITHM_VERSION,
+          elevation_source: "device",
+          moving_time_algorithm: MOVING_TIME_ALGORITHM_VERSION,
+          simplification_algorithm: "none-v1",
+          calculated_at: asOf,
+          point_sequence: lastAcceptedPoint?.sequence ?? null,
+        },
+      },
+      latest_sequence: hike.latest_sequence >= 0 ? hike.latest_sequence : null,
+      terrain_tags: [],
+      created_at: hike.created_at,
+      updated_at: hike.updated_at,
+    },
+    points,
+  };
+}
+
+function calculateSequenceGapHighWater(
+  pointRows: readonly LocalPointRow[],
+  durableHighWater: number
+): number | null {
+  let expectedSequence = 0;
+  let highestMissingSequence: number | null = null;
+  for (const point of pointRows) {
+    if (point.sequence < expectedSequence) continue;
+    if (point.sequence > expectedSequence) highestMissingSequence = point.sequence - 1;
+    expectedSequence = point.sequence + 1;
+  }
+  if (durableHighWater >= expectedSequence) highestMissingSequence = durableHighWater;
+  return highestMissingSequence;
+}
+
+function latestValidTimestamp(values: readonly string[]): string | null {
+  return values.reduce<string | null>((latest, value) => {
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp)) return latest;
+    if (latest === null || timestamp > Date.parse(latest)) return value;
+    return latest;
+  }, null);
+}
+
+function eventMetadataReason(event: LocalSegmentEventRow): string | null {
+  if (!event.metadata_json) return null;
+  try {
+    const metadata = JSON.parse(event.metadata_json) as Record<string, unknown>;
+    return typeof metadata.reason === "string" ? metadata.reason : null;
+  } catch {
+    return null;
+  }
+}
+
+function createSequenceGapFingerprint(deviceSessionId: string, highWater: number): string {
+  return `v1:${encodeURIComponent(deviceSessionId)}:${highWater}`;
+}
+
+function eventSequenceGapHighWater(
+  event: LocalSegmentEventRow,
+  expectedDeviceSessionId: string
+): number | null {
+  if (!event.metadata_json) return null;
+  try {
+    const metadata = JSON.parse(event.metadata_json) as Record<string, unknown>;
+    const highWater = metadata.sequence_gap_high_water;
+    const deviceSessionId = metadata.sequence_gap_device_session_id;
+    const fingerprint = metadata.sequence_gap_fingerprint;
+    if (
+      !Number.isInteger(highWater)
+      || Number(highWater) < 0
+      || deviceSessionId !== expectedDeviceSessionId
+      || fingerprint !== createSequenceGapFingerprint(expectedDeviceSessionId, Number(highWater))
+    ) return null;
+    return Number(highWater);
+  } catch {
+    return null;
+  }
+}
+
+function eventOrder(event: LocalSegmentEventRow, fallbackIndex: number): number {
+  return Number.isInteger(event.event_order) ? Number(event.event_order) : fallbackIndex;
 }
 
 async function insertObservedPointAndOutbox(
@@ -1240,11 +1524,28 @@ function isFinishableLifecycle(
   return lifecycle === "recording" || lifecycle === "paused" || lifecycle === "interrupted";
 }
 
+function isValidPendingOperation(operation: PendingRecordingOperation | undefined): boolean {
+  if (operation === undefined) return true;
+  const hasIdentity = typeof operation.id === "string" && operation.id.trim().length > 0
+    && typeof operation.eventId === "string" && operation.eventId.trim().length > 0
+    && typeof operation.requestedAt === "string" && Number.isFinite(Date.parse(operation.requestedAt));
+  if (!hasIdentity) return false;
+  if (operation.type === "start") return true;
+  return operation.type === "finish" && isFinishableLifecycle(operation.priorLifecycle);
+}
+
 function validationForDeliveredPoint(
   point: ObservedPointInput,
   session: ActiveRecordingSession,
   lifecycle: HikeLifecycle
 ): PointValidationResult {
+  if (session.pendingOperation?.type === "finish") {
+    return {
+      accepted: false,
+      rejectionReason: "inactive_lifecycle",
+      processingVersion: POINT_VALIDATION_VERSION,
+    };
+  }
   if (point.normalizationError === "invalid_timestamp") {
     return {
       accepted: false,

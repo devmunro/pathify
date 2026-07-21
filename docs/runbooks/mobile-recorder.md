@@ -60,3 +60,20 @@ ADR-022 defines the compensating lifecycle saga. Operationally:
 - `completed_local`, the terminal event, final provisional metric checkpoint/outbox facts, and active-session removal commit together;
 - the finish UI receives only the local hike ID returned by successful finalisation;
 - a primary failure and failed compensation leave the pending operation intact for PATH-023 recovery and must never be reported as success.
+
+## Relaunch recovery
+
+ADR-023 requires reconciliation before an active recorder is projected:
+
+- wait for authentication hydration and select only the current owner's recoverable hike;
+- rebuild the session checkpoint under SQLite's exclusive writer lock so a headless callback cannot be overwritten;
+- inspect and verify native task state before publishing `recording` or `paused`;
+- reuse pending start/finish operation IDs rather than creating replacement commands;
+- when a task gap is found, commit `interrupted` before restart and resume into a fresh segment;
+- bind interruption time to the current segment's latest receipt (or its start/resume event when no point arrived);
+- acknowledge a durable sequence gap with its device-session/high-water fingerprint so the same gap is not repeated and a later loss is not hidden;
+- on app-active, run the same single-flight reconciliation again;
+- after an account transition, hide the old projection immediately and drain a current-owner recovery queued behind in-flight work;
+- never persist a raw Live Share capability in the recorder checkpoint.
+
+Explicit force-stop/force-quit may prevent further OS delivery. On reopen, preserve committed evidence and surface an interruption; do not claim that tracking continued.

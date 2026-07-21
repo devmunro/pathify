@@ -8,6 +8,7 @@ import {
   type RecordingTransaction,
   type SqlResult,
 } from "@/utils/database/recordingRepository";
+import { recoverDurableRecording } from "@/utils/recording/recordingRecoveryCoordinator";
 
 const result: SqlResult = { changes: 1, lastInsertRowId: 1 };
 
@@ -17,6 +18,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
   public session: string | null = null;
   public transactionCount = 0;
   public hikeRow: Record<string, unknown> | null = null;
+  public activeRows: Record<string, unknown>[] | null = null;
   public pointRows: Record<string, unknown>[] = [];
   public eventRows: Record<string, unknown>[] = [];
   public draftRows: Record<string, unknown>[] = [];
@@ -58,15 +60,22 @@ class FakeRecordingDatabase implements RecordingDatabase {
 
   async getFirstAsync<T>(sql: string): Promise<T | null> {
     if (sql.includes("SELECT value")) return this.session ? ({ value: this.session } as T) : null;
+    if (sql.includes("SELECT lifecycle, owner_id")) return this.hikeRow as T | null;
     if (sql.includes("SELECT lifecycle")) return this.lifecycleRow as T | null;
     if (sql.includes("FROM hike_summaries")) return this.summaryRow as T | null;
     if (sql.includes("FROM hikes")) return this.hikeRow as T | null;
     return { count: this.outboxCount } as T;
   }
 
-  async getAllAsync<T>(sql: string): Promise<T[]> {
+  async getAllAsync<T>(sql: string, ...params: unknown[]): Promise<T[]> {
     if (sql.includes("FROM observed_points")) return this.pointRows as T[];
     if (sql.includes("FROM segment_events")) return this.eventRows as T[];
+    if (sql.includes("WHERE lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')")) {
+      const rows = this.activeRows ?? (this.hikeRow ? [this.hikeRow] : []);
+      return rows.filter((row) => (
+        !sql.includes("AND owner_id = ?") || row.owner_id === params[0]
+      )) as T[];
+    }
     if (sql.includes("SELECT client_hike_id FROM hikes")) return this.draftRows as T[];
     return [];
   }
@@ -658,6 +667,8 @@ describe("PATH-014 recorder schema", () => {
     expect(recovery?.hike.client_hike_id).toBe("hike-recover");
     expect(recovery?.session).toMatchObject({ deviceSessionId: "session-recovered", segmentId: "segment-recovered", nextSequence: 8 });
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ hikeId: "hike-recover", nextSequence: 8 });
+    expect(database.transactionCount).toBe(1);
+    expect(recovery?.sequenceGapDetected).toBe(true);
   });
 
   it("rebuilds the observation high-water mark from time rather than last arrival sequence", async () => {
@@ -686,6 +697,321 @@ describe("PATH-014 recorder schema", () => {
       nextSequence: 2,
       lastObservedAt: "2026-07-12T09:10:00.000Z",
       lastObservedPoint: { latitude: 54, longitude: -2, observedAt: "2026-07-12T09:10:00.000Z" },
+    });
+  });
+
+  it("never regresses the durable sequence high-water mark during recovery", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-high-water", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 5, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:01:00.000Z",
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-high-water", device_session_id: "session-1", sequence: 0,
+      segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: "2026-07-12T09:00:00.000Z", received_at: "2026-07-12T09:00:00.100Z",
+      horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 0, heading_degrees: null,
+      accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [{
+      segment_id: "segment-1", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z",
+    }];
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording({
+      fallbackDeviceSessionId: "fallback-session",
+      fallbackSegmentId: "fallback-segment",
+      recoveredAt: "2026-07-12T09:10:00.000Z",
+    });
+
+    expect(recovery?.session.nextSequence).toBe(6);
+    expect(recovery?.sequenceGapDetected).toBe(true);
+    expect(database.hikeRow?.latest_sequence).toBe(5);
+  });
+
+  it("does not emit the same durable sequence-gap interruption on every relaunch", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-gap-reconciled", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 3, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:10:00.000Z",
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-gap-reconciled", device_session_id: "session-1", sequence: 0,
+      segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: "2026-07-12T09:01:00.000Z", received_at: "2026-07-12T09:01:00.100Z",
+      horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90,
+      accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [
+      { segment_id: "segment-1", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      {
+        segment_id: "segment-1", event_type: "interrupted", occurred_at: "2026-07-12T09:01:00.100Z",
+        metadata_json: JSON.stringify({
+          reason: "durable_sequence_gap",
+          sequence_gap_device_session_id: "session-1",
+          sequence_gap_high_water: 3,
+          sequence_gap_fingerprint: "v1:session-1:3",
+        }),
+      },
+      { segment_id: "segment-2", event_type: "resumed", occurred_at: "2026-07-12T09:02:00.000Z" },
+    ];
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording({
+      fallbackDeviceSessionId: "fallback-session",
+      fallbackSegmentId: "fallback-segment",
+    });
+
+    expect(recovery?.session.nextSequence).toBe(4);
+    expect(recovery?.sequenceGapDetected).toBe(false);
+  });
+
+  it("does not let a prior acknowledged boundary hide a later sequence loss", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-gap-later", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 6, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:10:00.000Z",
+    };
+    database.pointRows = [0, 4, 6].map((sequence) => ({
+      id: sequence + 1, hike_id: "hike-gap-later", device_session_id: "session-1", sequence,
+      segment_id: sequence < 4 ? "segment-1" : "segment-2", latitude: 54, longitude: -2,
+      altitude_m: 100, observed_at: `2026-07-12T09:0${sequence}:00.000Z`,
+      received_at: `2026-07-12T09:0${sequence}:00.100Z`, horizontal_accuracy_m: 3,
+      vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90, accepted: 1,
+      rejection_reason: null, processing_version: "gps-filter-v2",
+    }));
+    database.eventRows = [
+      { event_order: 1, segment_id: "segment-1", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      {
+        event_order: 2, segment_id: "segment-1", event_type: "interrupted",
+        occurred_at: "2026-07-12T09:03:00.000Z",
+        metadata_json: JSON.stringify({
+          reason: "durable_sequence_gap",
+          sequence_gap_device_session_id: "session-1",
+          sequence_gap_high_water: 3,
+          sequence_gap_fingerprint: "v1:session-1:3",
+        }),
+      },
+      { event_order: 3, segment_id: "segment-2", event_type: "resumed", occurred_at: "2026-07-12T09:04:00.000Z" },
+    ];
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording();
+
+    expect(recovery).toMatchObject({
+      sequenceGapHighWater: 5,
+      sequenceGapFingerprint: "v1:session-1:5",
+      sequenceGapDetected: true,
+    });
+  });
+
+  it("does not treat legacy or malformed sequence-gap metadata as an acknowledgement", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-gap-legacy", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 2, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:10:00.000Z",
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-gap-legacy", device_session_id: "session-1", sequence: 0,
+      segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: "2026-07-12T09:01:00.000Z", received_at: "2026-07-12T09:01:00.100Z",
+      horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90,
+      accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [
+      { event_order: 1, segment_id: "segment-1", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      {
+        event_order: 2, segment_id: "segment-1", event_type: "interrupted",
+        occurred_at: "2026-07-12T09:01:00.100Z",
+        metadata_json: JSON.stringify({ reason: "durable_sequence_gap" }),
+      },
+      { event_order: 3, segment_id: "segment-2", event_type: "resumed", occurred_at: "2026-07-12T09:02:00.000Z" },
+    ];
+
+    await expect(new RecordingRepository(database).recoverActiveRecording()).resolves.toMatchObject({
+      sequenceGapHighWater: 2,
+      sequenceGapDetected: true,
+    });
+  });
+
+  it("restores the latest resumed segment even when no point arrived after resume", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-resumed", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 0, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:05:00.000Z",
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-resumed", device_session_id: "session-1", sequence: 0,
+      segment_id: "segment-before-pause", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: "2026-07-12T09:01:00.000Z", received_at: "2026-07-12T09:01:00.100Z",
+      horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90,
+      accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [
+      { segment_id: "segment-before-pause", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      { segment_id: "segment-after-resume", event_type: "resumed", occurred_at: "2026-07-12T09:05:00.000Z" },
+    ];
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording({
+      fallbackDeviceSessionId: "fallback-session",
+      fallbackSegmentId: "fallback-segment",
+      recoveredAt: "2026-07-12T09:05:01.000Z",
+    });
+
+    expect(recovery?.session.segmentId).toBe("segment-after-resume");
+  });
+
+  it("preserves an automatic long-gap segment and relaunches without bridging its interruption", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-auto-gap", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 1, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:26:00.100Z",
+    };
+    database.lifecycleRow = { lifecycle: "recording" };
+    database.pointRows = [
+      {
+        id: 1, hike_id: "hike-auto-gap", device_session_id: "session-1", sequence: 0,
+        segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100,
+        observed_at: "2026-07-12T09:01:00.000Z", received_at: "2026-07-12T09:01:00.100Z",
+        horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90,
+        accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+      },
+      {
+        id: 2, hike_id: "hike-auto-gap", device_session_id: "session-1", sequence: 1,
+        segment_id: "session-1:gap:1", latitude: 54.01, longitude: -2, altitude_m: 105,
+        observed_at: "2026-07-12T09:26:00.000Z", received_at: "2026-07-12T09:26:00.100Z",
+        horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 1, heading_degrees: 90,
+        accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+      },
+    ];
+    database.eventRows = [
+      { event_order: 1, segment_id: "segment-1", event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" },
+      { event_order: 2, segment_id: "segment-1", event_type: "paused", occurred_at: "2026-07-12T09:10:00.000Z" },
+      { event_order: 3, segment_id: "segment-2", event_type: "resumed", occurred_at: "2026-07-12T09:20:00.000Z" },
+    ];
+    database.session = JSON.stringify({
+      hikeId: "hike-auto-gap", deviceSessionId: "session-1", segmentId: "session-1:gap:1",
+      nextSequence: 2, lastObservedAt: "2026-07-12T09:26:00.000Z",
+    });
+    const repository = new RecordingRepository(database);
+    const checkpoint = await repository.recoverActiveRecording({ ownerId: "owner-1" });
+    expect(checkpoint).toMatchObject({
+      session: { segmentId: "session-1:gap:1" },
+      recordingIntervalStartedAt: "2026-07-12T09:20:00.000Z",
+      lastCurrentSegmentReceivedAt: "2026-07-12T09:26:00.100Z",
+    });
+
+    const interruption = jest.spyOn(repository, "recordActiveSegmentTransition");
+    let running = false;
+    let id = 0;
+    const result = await recoverDurableRecording({
+      ownerId: "owner-1",
+      repository,
+      location: {
+        async isBackgroundUpdatesRunning() { return running; },
+        async startBackgroundUpdates() { running = true; },
+        async stopBackgroundUpdates() { running = false; },
+      },
+      createId: (prefix) => `${prefix}-${++id}`,
+      now: () => "2026-07-12T09:30:00.000Z",
+    });
+
+    expect(interruption).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "interrupted",
+      occurredAt: "2026-07-12T09:26:00.100Z",
+    }));
+    expect(result).toMatchObject({
+      kind: "active",
+      recording: { session: { segmentId: expect.stringMatching(/^segment-/) } },
+      interruptionRecovered: true,
+    });
+    expect(running).toBe(true);
+  });
+
+  it("rejects ambiguous or mismatched active recovery facts without overwriting metadata", async () => {
+    const ambiguous = new FakeRecordingDatabase();
+    ambiguous.activeRows = [
+      { client_hike_id: "hike-a", lifecycle: "recording", latest_sequence: 0, updated_at: "2026-07-12T09:00:00.000Z" },
+      { client_hike_id: "hike-b", lifecycle: "paused", latest_sequence: 0, updated_at: "2026-07-12T09:00:00.000Z" },
+    ];
+    await expect(new RecordingRepository(ambiguous).recoverActiveRecording()).rejects.toThrow(
+      "Multiple durable active hikes"
+    );
+
+    const mismatched = new FakeRecordingDatabase();
+    mismatched.hikeRow = {
+      client_hike_id: "hike-a", lifecycle: "recording", latest_sequence: 0,
+      owner_id: "owner-1", updated_at: "2026-07-12T09:00:00.000Z",
+    };
+    mismatched.session = JSON.stringify({
+      hikeId: "hike-b", deviceSessionId: "session-b", segmentId: "segment-b", nextSequence: 1,
+    });
+    const originalSession = mismatched.session;
+    await expect(new RecordingRepository(mismatched).recoverActiveRecording()).rejects.toThrow(
+      "conflicts with durable hike"
+    );
+    expect(mismatched.session).toBe(originalSession);
+    expect(mismatched.statements).toHaveLength(0);
+  });
+
+  it("does not expose or delete another owner's recoverable active checkpoint", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "other-hike", lifecycle: "recording", latest_sequence: 0,
+      owner_id: "owner-other", updated_at: "2026-07-12T09:00:00.000Z",
+    };
+    database.session = JSON.stringify({
+      hikeId: "other-hike", deviceSessionId: "other-session", segmentId: "other-segment", nextSequence: 1,
+    });
+    const originalSession = database.session;
+
+    await expect(new RecordingRepository(database).recoverActiveRecording({
+      ownerId: "owner-current",
+      fallbackDeviceSessionId: "fallback-session",
+      fallbackSegmentId: "fallback-segment",
+    })).resolves.toBeNull();
+
+    expect(database.session).toBe(originalSession);
+    expect(database.statements.some(({ sql }) => sql.includes("DELETE FROM local_database_metadata"))).toBe(false);
+  });
+
+  it("loads a Preparing hike with its stable pending-start operation", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-preparing", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "preparing", title: "", notes: null, started_at: "2026-07-12T09:00:00.000Z",
+      finished_at: null, latest_sequence: 0, created_at: "2026-07-12T09:00:00.000Z",
+      updated_at: "2026-07-12T09:00:00.100Z",
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-preparing", device_session_id: "session-1", sequence: 0,
+      segment_id: "segment-1", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: "2026-07-12T09:00:00.000Z", received_at: "2026-07-12T09:00:00.100Z",
+      horizontal_accuracy_m: 3, vertical_accuracy_m: 5, speed_m_s: 0, heading_degrees: null,
+      accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.session = JSON.stringify({
+      hikeId: "hike-preparing", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 1,
+      pendingOperation: {
+        id: "start-operation", type: "start", eventId: "start-event",
+        requestedAt: "2026-07-12T09:00:00.000Z",
+      },
+    });
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording({ ownerId: "owner-1" });
+
+    expect(recovery).toMatchObject({
+      hike: { lifecycle: "preparing" },
+      session: { pendingOperation: { id: "start-operation", type: "start", eventId: "start-event" } },
     });
   });
 
@@ -960,7 +1286,7 @@ describe("PATH-022 atomic recorder lifecycle", () => {
     expect(database.session).toBe(sessionWithIntent);
   });
 
-  it("preserves pending operation and metric checkpoint when recovery rebuilds working refs", async () => {
+  it("preserves pending operation and rebuilds a malformed metric checkpoint during recovery", async () => {
     const database = new FakeRecordingDatabase();
     database.hikeRow = {
       client_hike_id: "hike-recover-intent", server_hike_id: null, owner_id: "owner-1", route_id: null,
@@ -990,8 +1316,106 @@ describe("PATH-022 atomic recorder lifecycle", () => {
     expect(recovered?.session).toMatchObject({
       nextSequence: 1,
       metricProcessorVersion: "local-metrics-v2",
-      metricAccumulator: { pointCount: 1, lastAcceptedSequence: 0 },
+      metricAccumulator: {
+        distanceM: 0,
+        elevationGainM: 0,
+        pointCount: 1,
+        lastAcceptedSequence: 0,
+        lastDistancePoint: { segmentId: "segment-recover", latitude: 54, longitude: -2 },
+      },
       pendingOperation: { id: "finish-operation", type: "finish", priorLifecycle: "recording" },
+    });
+  });
+
+  it("rebuilds finite but incorrect session and summary metrics from the retained point log", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-recover-numeric", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: seed.observedAt, finished_at: null,
+      latest_sequence: 0, created_at: seed.observedAt, updated_at: seed.receivedAt,
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-recover-numeric", device_session_id: "session-recover", sequence: 0,
+      segment_id: "segment-recover", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: seed.observedAt, received_at: seed.receivedAt, horizontal_accuracy_m: 3,
+      vertical_accuracy_m: 5, speed_m_s: 0, heading_degrees: null, accepted: 1,
+      rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [{
+      segment_id: "segment-recover", event_type: "recording_started", occurred_at: seed.observedAt,
+    }];
+    const wrongAccumulator = {
+      distanceM: 999, elevationGainM: 999, elevationLossM: 999,
+      highestAltitudeM: 999, lowestAltitudeM: -999, pointCount: 1, lastAcceptedSequence: 0,
+      lastDistancePoint: { segmentId: "segment-recover", latitude: 54, longitude: -2 },
+      elevationSegmentId: "segment-recover", elevationBaselineM: 999,
+      elevationCandidateHighM: 999, elevationCandidateLowM: -999,
+    };
+    database.session = JSON.stringify({
+      hikeId: "hike-recover-numeric", deviceSessionId: "session-recover", segmentId: "segment-recover",
+      nextSequence: 1, metricProcessorVersion: "local-metrics-v2", metricAccumulator: wrongAccumulator,
+    });
+    database.summaryRow = {
+      distance_m: 999, elapsed_time_s: 0, moving_time_s: 0, paused_time_s: 0,
+      elevation_gain_m: 999, elevation_loss_m: 999, highest_altitude_m: 999,
+      lowest_altitude_m: -999, point_count: 1, metric_state: "provisional",
+      metric_version_json: JSON.stringify({
+        distance_algorithm: "haversine-segments-v2",
+        elevation_algorithm: "noise-gate-vertical-accuracy-v2",
+        moving_time_algorithm: "segment-events-v1",
+        point_sequence: 0,
+      }),
+      updated_at: seed.receivedAt,
+    };
+
+    const recovered = await new RecordingRepository(database).recoverActiveRecording();
+
+    expect(recovered?.session.metricAccumulator).toMatchObject({
+      distanceM: 0,
+      elevationGainM: 0,
+      elevationLossM: 0,
+      highestAltitudeM: 100,
+      lowestAltitudeM: 100,
+      pointCount: 1,
+    });
+    expect(database.summaryRow).toMatchObject({
+      distance_m: 0,
+      elevation_gain_m: 0,
+      elevation_loss_m: 0,
+      highest_altitude_m: 100,
+      lowest_altitude_m: 100,
+      point_count: 1,
+    });
+    expect(recovered?.hike.metrics).toMatchObject({
+      distance_m: 0,
+      elevation_gain_m: 0,
+      elevation_loss_m: 0,
+    });
+  });
+
+  it("retains but rejects callbacks delivered after durable finish intent", async () => {
+    const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "recording" };
+    database.session = JSON.stringify({
+      hikeId: "hike-finishing", deviceSessionId: "session-finishing", segmentId: "segment-finishing",
+      nextSequence: 4,
+      pendingOperation: {
+        id: "finish-operation", type: "finish", eventId: "finish-event",
+        requestedAt: "2026-07-12T09:10:00.000Z", priorLifecycle: "recording",
+      },
+    });
+    const repository = new RecordingRepository(database);
+
+    const [saved] = await repository.persistActiveLocationBatch([{
+      latitude: 54, longitude: -2, altitudeM: 100,
+      observedAt: "2026-07-12T09:10:01.000Z", receivedAt: "2026-07-12T09:10:01.100Z",
+      horizontalAccuracyM: 3, verticalAccuracyM: 5, speedMps: 1, headingDegrees: 90,
+    }]);
+
+    expect(saved).toMatchObject({ sequence: 4, accepted: false, rejectionReason: "inactive_lifecycle" });
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({
+      nextSequence: 5,
+      pendingOperation: { id: "finish-operation", type: "finish" },
     });
   });
 });
