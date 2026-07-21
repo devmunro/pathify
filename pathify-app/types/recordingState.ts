@@ -1,9 +1,9 @@
 import type { HikeLifecycle } from "./contracts/v1";
 
-export type GpsStatus = "unknown" | "acquiring" | "ready" | "unavailable" | "permission_denied";
-export type ConnectivityStatus = "unknown" | "online" | "offline";
-export type StorageHealth = "unknown" | "healthy" | "degraded" | "unavailable";
-export type ShareStatus = "not_shared" | "starting" | "active" | "stopping" | "stopped" | "failed";
+export type GpsStatus = "unknown" | "acquiring" | "good" | "degraded" | "unavailable" | "permission_denied";
+export type ConnectivityStatus = "unknown" | "online" | "offline" | "syncing" | "backoff";
+export type StorageHealth = "unknown" | "healthy" | "low_space" | "write_failed" | "unavailable";
+export type ShareStatus = "disabled" | "starting" | "active" | "ending" | "ended" | "revoked" | "expired" | "error";
 
 export type RecordingOperationalState = {
   gps: GpsStatus;
@@ -44,7 +44,7 @@ export const initialRecordingState = (): RecordingState => ({
     gps: "unknown",
     connectivity: "unknown",
     storage: "unknown",
-    share: "not_shared",
+    share: "disabled",
   },
 });
 
@@ -73,5 +73,20 @@ export function updateOperationalState(
   return {
     ...state,
     operational: { ...state.operational, ...update },
+  };
+}
+
+/**
+ * A persisted lifecycle always wins over the short-lived preflight lifecycle
+ * used before a local hike exists. Operational health remains independent.
+ */
+export function projectRecordingState(
+  durableLifecycle: HikeLifecycle | null,
+  transientLifecycle: HikeLifecycle,
+  operational: RecordingOperationalState
+): RecordingState {
+  return {
+    lifecycle: durableLifecycle ?? transientLifecycle,
+    operational,
   };
 }

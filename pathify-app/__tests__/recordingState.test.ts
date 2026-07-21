@@ -1,6 +1,7 @@
 import {
   InvalidLifecycleTransitionError,
   initialRecordingState,
+  projectRecordingState,
   transitionRecordingState,
   transitionLifecycle,
   updateOperationalState,
@@ -30,17 +31,17 @@ describe("recording operational state", () => {
   it("updates GPS, connectivity, storage, and share signals without changing lifecycle", () => {
     const state = initialRecordingState();
     const updated = updateOperationalState(state, {
-      gps: "ready",
+      gps: "good",
       connectivity: "offline",
-      storage: "degraded",
+      storage: "write_failed",
       share: "active",
     });
 
     expect(updated.lifecycle).toBe("draft");
     expect(updated.operational).toEqual({
-      gps: "ready",
+      gps: "good",
       connectivity: "offline",
-      storage: "degraded",
+      storage: "write_failed",
       share: "active",
     });
     expect(state.operational.gps).toBe("unknown");
@@ -48,7 +49,7 @@ describe("recording operational state", () => {
 
   it("retains operational state exactly when the lifecycle advances", () => {
     const preparing = transitionRecordingState(
-      updateOperationalState(initialRecordingState(), { gps: "ready", storage: "healthy" }),
+      updateOperationalState(initialRecordingState(), { gps: "good", storage: "healthy" }),
       "preparing"
     );
     const recording = transitionRecordingState(preparing, "recording");
@@ -56,10 +57,20 @@ describe("recording operational state", () => {
     expect(recording.lifecycle).toBe("recording");
     expect(recording.operational).toBe(preparing.operational);
     expect(recording.operational).toEqual({
-      gps: "ready",
+      gps: "good",
       connectivity: "unknown",
       storage: "healthy",
-      share: "not_shared",
+      share: "disabled",
+    });
+  });
+
+  it("projects lifecycle from durable storage instead of transient React state", () => {
+    const transient = updateOperationalState(initialRecordingState(), { gps: "unavailable" });
+    const projected = projectRecordingState("paused", "start_failed", transient.operational);
+
+    expect(projected).toEqual({
+      lifecycle: "paused",
+      operational: transient.operational,
     });
   });
 });
