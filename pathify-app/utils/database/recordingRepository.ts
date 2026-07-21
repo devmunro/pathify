@@ -1,5 +1,9 @@
 import type { HikeDTO, HikeLifecycle, PointDTO } from "@/types/contracts/v1";
-import { validateObservedPoint } from "@/utils/recording/pointValidation";
+import {
+  POINT_VALIDATION_VERSION,
+  validateObservedPoint,
+  type PointValidationResult,
+} from "@/utils/recording/pointValidation";
 import {
   calculateCumulativeMetrics,
   DISTANCE_ALGORITHM_VERSION,
@@ -82,6 +86,8 @@ export type ObservedPointInput = {
   verticalAccuracyM: number | null;
   speedMps: number | null;
   headingDegrees: number | null;
+  providerTimestampRaw?: string | null;
+  normalizationError?: "invalid_timestamp" | null;
 };
 
 export type PersistedObservedPoint = ObservedPointInput & {
@@ -153,6 +159,20 @@ export type LocalHikeSnapshot = {
 export type RecoveredRecording = LocalHikeSnapshot & {
   session: ActiveRecordingSession;
 };
+
+export class MissingActiveRecordingSessionError extends Error {
+  constructor() {
+    super("A delivered location batch has no active recording session.");
+    this.name = "MissingActiveRecordingSessionError";
+  }
+}
+
+export class MissingActiveHikeError extends Error {
+  constructor(hikeId: string) {
+    super(`The active recording session references missing hike ${hikeId}.`);
+    this.name = "MissingActiveHikeError";
+  }
+}
 
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
@@ -360,11 +380,16 @@ export class RecordingRepository {
     const persisted: PersistedObservedPoint[] = [];
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const session = await this.getActiveSession(transaction);
-      if (!session) return;
+      if (!session) throw new MissingActiveRecordingSessionError();
+      const hike = await transaction.getFirstAsync<{ lifecycle: HikeLifecycle }>(
+        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        session.hikeId
+      );
+      if (!hike) throw new MissingActiveHikeError(session.hikeId);
 
       for (const point of points) {
         const sequence = session.nextSequence++;
-        const validation = validateObservedPoint(point, session);
+        const validation = validationForDeliveredPoint(point, session, hike.lifecycle);
         const saved: PersistedObservedPoint = {
           ...point,
           hikeId: session.hikeId,
@@ -378,8 +403,9 @@ export class RecordingRepository {
         await transaction.runAsync(
           `INSERT INTO observed_points (
             hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
-            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason, processing_version
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason,
+            processing_version, metadata_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           saved.hikeId,
           saved.deviceSessionId,
           saved.sequence,
@@ -395,7 +421,11 @@ export class RecordingRepository {
           saved.headingDegrees,
           saved.accepted ? 1 : 0,
           saved.rejectionReason,
-          saved.processingVersion
+          saved.processingVersion,
+          JSON.stringify({
+            provider_timestamp_raw: saved.providerTimestampRaw ?? null,
+            normalization_error: saved.normalizationError ?? null,
+          })
         );
         await transaction.runAsync(
           `INSERT INTO sync_outbox (
@@ -409,7 +439,10 @@ export class RecordingRepository {
           saved.receivedAt
         );
         persisted.push(saved);
-        if (!session.lastObservedAt || Date.parse(point.observedAt) > Date.parse(session.lastObservedAt)) {
+        if (
+          !point.normalizationError
+          && (!session.lastObservedAt || Date.parse(point.observedAt) > Date.parse(session.lastObservedAt))
+        ) {
           session.lastObservedAt = point.observedAt;
         }
         if (saved.accepted) {
@@ -533,6 +566,28 @@ export class RecordingRepository {
     await transaction.runAsync("DELETE FROM hikes WHERE client_hike_id = ?", hikeId);
     return true;
   }
+}
+
+function validationForDeliveredPoint(
+  point: ObservedPointInput,
+  session: ActiveRecordingSession,
+  lifecycle: HikeLifecycle
+): PointValidationResult {
+  if (point.normalizationError === "invalid_timestamp") {
+    return {
+      accepted: false,
+      rejectionReason: "invalid_timestamp",
+      processingVersion: POINT_VALIDATION_VERSION,
+    };
+  }
+  if (lifecycle !== "recording") {
+    return {
+      accepted: false,
+      rejectionReason: "inactive_lifecycle",
+      processingVersion: POINT_VALIDATION_VERSION,
+    };
+  }
+  return validateObservedPoint(point, session);
 }
 
 function toPointDto(row: LocalPointRow): PointDTO {

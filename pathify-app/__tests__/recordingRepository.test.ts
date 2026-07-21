@@ -1,5 +1,6 @@
 import { LOCAL_DATABASE_MIGRATIONS } from "@/utils/database/schema";
 import {
+  MissingActiveRecordingSessionError,
   RecordingRepository,
   type RecordingDatabase,
   type RecordingTransaction,
@@ -17,7 +18,7 @@ class FakeRecordingDatabase implements RecordingDatabase {
   public pointRows: Record<string, unknown>[] = [];
   public eventRows: Record<string, unknown>[] = [];
   public draftRows: Record<string, unknown>[] = [];
-  public lifecycleRow: Record<string, unknown> | null = null;
+  public lifecycleRow: Record<string, unknown> | null = { lifecycle: "recording" };
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
@@ -44,6 +45,35 @@ class FakeRecordingDatabase implements RecordingDatabase {
   async withExclusiveTransactionAsync(task: (transaction: RecordingTransaction) => Promise<void>): Promise<void> {
     this.transactionCount += 1;
     await task(this);
+  }
+}
+
+class RollbackRecordingDatabase extends FakeRecordingDatabase {
+  private pointWriteCount = 0;
+
+  override async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
+    if (sql.includes("INSERT INTO observed_points")) {
+      this.pointWriteCount += 1;
+      if (this.pointWriteCount === 2) throw new Error("simulated storage failure");
+    }
+    return super.runAsync(sql, ...params);
+  }
+
+  override async withExclusiveTransactionAsync(
+    task: (transaction: RecordingTransaction) => Promise<void>
+  ): Promise<void> {
+    const statementCount = this.statements.length;
+    const outboxCount = this.outboxCount;
+    const session = this.session;
+    this.transactionCount += 1;
+    try {
+      await task(this);
+    } catch (error) {
+      this.statements.length = statementCount;
+      this.outboxCount = outboxCount;
+      this.session = session;
+      throw error;
+    }
   }
 }
 
@@ -152,6 +182,89 @@ describe("PATH-014 recorder schema", () => {
     const pointWrites = database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"));
     expect(pointWrites).toHaveLength(3);
     expect(pointWrites[1].params).toEqual(expect.arrayContaining([0, "duplicate_timestamp", "gps-filter-v1"]));
+  });
+
+  it("retains malformed timestamps and late paused callbacks as rejected evidence", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    const malformed = await repository.persistActiveLocationBatch([{
+      latitude: 54,
+      longitude: -2,
+      altitudeM: null,
+      observedAt: "2026-07-12T09:00:01.000Z",
+      receivedAt: "2026-07-12T09:00:01.000Z",
+      horizontalAccuracyM: null,
+      verticalAccuracyM: null,
+      speedMps: null,
+      headingDegrees: null,
+      providerTimestampRaw: "NaN",
+      normalizationError: "invalid_timestamp",
+    }]);
+    database.lifecycleRow = { lifecycle: "paused" };
+    const late = await repository.persistActiveLocationBatch([{
+      latitude: 54.0001,
+      longitude: -2,
+      altitudeM: null,
+      observedAt: "2026-07-12T09:00:02.000Z",
+      receivedAt: "2026-07-12T09:00:02.000Z",
+      horizontalAccuracyM: null,
+      verticalAccuracyM: null,
+      speedMps: null,
+      headingDegrees: null,
+    }]);
+
+    expect(malformed[0]).toMatchObject({ accepted: false, rejectionReason: "invalid_timestamp", sequence: 0 });
+    expect(late[0]).toMatchObject({ accepted: false, rejectionReason: "inactive_lifecycle", sequence: 1 });
+    const writes = database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"));
+    expect(writes).toHaveLength(2);
+    expect(writes[0].params.at(-1)).toBe('{"provider_timestamp_raw":"NaN","normalization_error":"invalid_timestamp"}');
+  });
+
+  it("fails explicitly when a delivered batch has no durable active session", async () => {
+    const repository = new RecordingRepository(new FakeRecordingDatabase());
+    await expect(repository.persistActiveLocationBatch([{
+      latitude: 54,
+      longitude: -2,
+      altitudeM: null,
+      observedAt: "2026-07-12T09:00:00.000Z",
+      receivedAt: "2026-07-12T09:00:00.000Z",
+      horizontalAccuracyM: null,
+      verticalAccuracyM: null,
+      speedMps: null,
+      headingDegrees: null,
+    }])).rejects.toBeInstanceOf(MissingActiveRecordingSessionError);
+  });
+
+  it("rolls back points, outbox writes, and sequence when any batch statement fails", async () => {
+    const database = new RollbackRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+    const sessionBefore = database.session;
+    const point = (second: number) => ({
+      latitude: 54 + second / 100_000,
+      longitude: -2,
+      altitudeM: null,
+      observedAt: `2026-07-12T09:00:${String(second).padStart(2, "0")}.000Z`,
+      receivedAt: `2026-07-12T09:00:${String(second).padStart(2, "0")}.100Z`,
+      horizontalAccuracyM: null,
+      verticalAccuracyM: null,
+      speedMps: null,
+      headingDegrees: null,
+    });
+
+    await expect(repository.persistActiveLocationBatch([point(1), point(2)])).rejects.toThrow("simulated storage failure");
+
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"))).toHaveLength(0);
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(0);
+    expect(database.session).toBe(sessionBefore);
   });
 
   it("persists a pause/resume timing boundary and assigns the resumed segment atomically", async () => {

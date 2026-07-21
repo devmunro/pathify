@@ -27,21 +27,62 @@ export type HeadlessLocationTaskResult = {
   emittedCount: number;
 };
 
-export function toTrackingCoordinate(
+export class IncompleteLocationBatchPersistenceError extends Error {
+  constructor(deliveredCount: number, persistedCount: number) {
+    super(`Location batch delivered ${deliveredCount} points but persisted ${persistedCount}.`);
+    this.name = "IncompleteLocationBatchPersistenceError";
+  }
+}
+
+export function normalizeDeliveredLocation(
   location: DeliveredLocation,
   receivedAt: string
-): TrackingCoordinate {
-  return {
+): { coordinate: TrackingCoordinate; point: ObservedPointInput } {
+  let observedAt = receivedAt;
+  let normalizationError: ObservedPointInput["normalizationError"] = "invalid_timestamp";
+  try {
+    if (Number.isFinite(location.timestamp)) {
+      observedAt = new Date(location.timestamp).toISOString();
+      normalizationError = null;
+    }
+  } catch {
+    normalizationError = "invalid_timestamp";
+  }
+
+  const coordinate: TrackingCoordinate = {
     latitude: location.coords.latitude,
     longitude: location.coords.longitude,
     altitude: location.coords.altitude,
-    observedAt: new Date(location.timestamp).toISOString(),
+    observedAt,
     receivedAt,
     horizontalAccuracyM: location.coords.accuracy,
     verticalAccuracyM: location.coords.altitudeAccuracy,
     speedMps: location.coords.speed,
     headingDegrees: location.coords.heading,
   };
+  return {
+    coordinate,
+    point: {
+      latitude: coordinate.latitude,
+      longitude: coordinate.longitude,
+      altitudeM: coordinate.altitude,
+      observedAt: coordinate.observedAt,
+      receivedAt: coordinate.receivedAt,
+      horizontalAccuracyM: coordinate.horizontalAccuracyM,
+      verticalAccuracyM: coordinate.verticalAccuracyM,
+      speedMps: coordinate.speedMps,
+      headingDegrees: coordinate.headingDegrees,
+      providerTimestampRaw: String(location.timestamp),
+      normalizationError,
+    },
+  };
+}
+
+export function toTrackingCoordinate(
+  location: DeliveredLocation,
+  receivedAt: string
+): TrackingCoordinate {
+  return normalizeDeliveredLocation(location, receivedAt).coordinate;
 }
 
 /**
@@ -58,21 +99,14 @@ export async function handleHeadlessLocationBatch(
   }
 
   const receivedAt = dependencies.receivedAt();
-  const coordinates = locations.map((location) => toTrackingCoordinate(location, receivedAt));
-  const persisted = await dependencies.persistBatch(coordinates.map((coordinate) => ({
-    latitude: coordinate.latitude,
-    longitude: coordinate.longitude,
-    altitudeM: coordinate.altitude,
-    observedAt: coordinate.observedAt,
-    receivedAt: coordinate.receivedAt,
-    horizontalAccuracyM: coordinate.horizontalAccuracyM,
-    verticalAccuracyM: coordinate.verticalAccuracyM,
-    speedMps: coordinate.speedMps,
-    headingDegrees: coordinate.headingDegrees,
-  })));
+  const normalized = locations.map((location) => normalizeDeliveredLocation(location, receivedAt));
+  const persisted = await dependencies.persistBatch(normalized.map(({ point }) => point));
+  if (persisted.length !== locations.length) {
+    throw new IncompleteLocationBatchPersistenceError(locations.length, persisted.length);
+  }
 
   let emittedCount = 0;
-  for (const [index, coordinate] of coordinates.entries()) {
+  for (const [index, { coordinate }] of normalized.entries()) {
     if (persisted[index]?.accepted) {
       dependencies.emitAccepted(coordinate);
       emittedCount += 1;

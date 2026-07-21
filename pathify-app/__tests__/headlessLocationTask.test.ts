@@ -1,5 +1,6 @@
 import {
   handleHeadlessLocationBatch,
+  IncompleteLocationBatchPersistenceError,
   type DeliveredLocation,
 } from "@/platform/location/headlessLocationTask";
 import type { PersistedObservedPoint } from "@/utils/database/recordingRepository";
@@ -62,5 +63,54 @@ describe("headless location task boundary", () => {
       emitAccepted: jest.fn(),
     })).resolves.toEqual({ deliveredCount: 0, persistedCount: 0, emittedCount: 0 });
     expect(persistBatch).not.toHaveBeenCalled();
+  });
+
+  it("retains a malformed provider timestamp beside valid siblings without throwing", async () => {
+    const inputs: unknown[] = [];
+    const emitted: unknown[] = [];
+    const result = await handleHeadlessLocationBatch(
+      [delivered(Number.NaN, -2), delivered(Date.UTC(2026, 6, 12, 9, 0, 5), -1.9999)],
+      {
+        receivedAt: () => "2026-07-12T09:00:06.000Z",
+        persistBatch: async (points) => {
+          inputs.push(...points);
+          return points.map((point, index) => ({
+            ...point,
+            hikeId: "hike-1",
+            deviceSessionId: "session-1",
+            segmentId: "segment-1",
+            sequence: index,
+            accepted: point.normalizationError === null,
+            rejectionReason: point.normalizationError ?? null,
+            processingVersion: "gps-filter-v1",
+          })) as PersistedObservedPoint[];
+        },
+        emitAccepted: (coordinate) => emitted.push(coordinate),
+      }
+    );
+
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).toMatchObject({
+      observedAt: "2026-07-12T09:00:06.000Z",
+      providerTimestampRaw: "NaN",
+      normalizationError: "invalid_timestamp",
+    });
+    expect(inputs[1]).toMatchObject({
+      observedAt: "2026-07-12T09:00:05.000Z",
+      normalizationError: null,
+    });
+    expect(emitted).toHaveLength(1);
+    expect(result).toEqual({ deliveredCount: 2, persistedCount: 2, emittedCount: 1 });
+  });
+
+  it("rejects a partial persistence acknowledgement instead of silently dropping a sample", async () => {
+    await expect(handleHeadlessLocationBatch(
+      [delivered(Date.UTC(2026, 6, 12, 9, 0, 0), -2), delivered(Date.UTC(2026, 6, 12, 9, 0, 5), -1.9999)],
+      {
+        receivedAt: () => "2026-07-12T09:00:06.000Z",
+        persistBatch: async () => [],
+        emitAccepted: jest.fn(),
+      }
+    )).rejects.toBeInstanceOf(IncompleteLocationBatchPersistenceError);
   });
 });

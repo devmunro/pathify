@@ -15,7 +15,14 @@ export type PointValidationBaseline = {
 
 export type PointValidationResult = {
   accepted: boolean;
-  rejectionReason: "invalid_coordinate" | "invalid_timestamp" | "duplicate_timestamp" | "out_of_order_timestamp" | "speed_spike" | null;
+  rejectionReason:
+    | "invalid_coordinate"
+    | "invalid_timestamp"
+    | "duplicate_timestamp"
+    | "out_of_order_timestamp"
+    | "speed_spike"
+    | "inactive_lifecycle"
+    | null;
   processingVersion: typeof POINT_VALIDATION_VERSION;
 };
 
