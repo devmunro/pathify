@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState } from "react-native";
 import * as Haptics from "expo-haptics";
+import * as Crypto from "expo-crypto";
 
 import { backgroundLocation, type TrackingCoordinate } from "../platform/location/backgroundLocation";
 import type { HikeDTO, HikeLifecycle, PointDTO } from "../types/contracts/v1";
@@ -24,7 +25,14 @@ import {
   pauseDurableRecording,
   resumeDurableRecording,
 } from "../utils/recording/pauseResumeCoordinator";
+import {
+  finishDurableRecording,
+  RecordingLifecycleCoordinatorError,
+  startDurableRecording,
+  startFailureRetainsPreparedIntent,
+} from "../utils/recording/recordingLifecycleCoordinator";
 import { syncManager } from "../utils/syncManager";
+import { useAuth } from "./AuthContext";
 
 interface HikeContextType {
   isRecording: boolean;
@@ -36,10 +44,10 @@ interface HikeContextType {
   totalElevationGain: number;
   isLocked: boolean;
   setIsLocked: (locked: boolean) => void;
-  startRecording: () => Promise<void>;
+  startRecording: () => Promise<boolean>;
   pauseRecording: () => Promise<void>;
   resumeRecording: () => Promise<void>;
-  finishRecording: () => Promise<void>;
+  finishRecording: () => Promise<{ hikeId: string } | null>;
   lastUpdateTime: number;
   recordingState: RecordingState;
   gpsTelemetry: {
@@ -54,9 +62,8 @@ interface HikeContextType {
 const HikeContext = createContext<HikeContextType | undefined>(undefined);
 const ACTIVE_LIFECYCLES: readonly HikeLifecycle[] = ["recording", "paused", "interrupted"];
 
-function createLocalId(prefix: string): string {
-  const random = Math.random().toString(36).slice(2);
-  return `${prefix}-${Date.now().toString(36)}-${random}`;
+function createLocalId(_prefix: string): string {
+  return Crypto.randomUUID();
 }
 
 /**
@@ -64,6 +71,7 @@ function createLocalId(prefix: string): string {
  * point log, lifecycle, and metrics exposed below all come from SQLite.
  */
 export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
   const initialState = useMemo(initialRecordingState, []);
   const [transientLifecycle, setTransientLifecycle] = useState<HikeLifecycle>(initialState.lifecycle);
   const [operational, setOperational] = useState<RecordingOperationalState>(initialState.operational);
@@ -71,7 +79,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLocked, setIsLocked] = useState(false);
   const [projectionNow, setProjectionNow] = useState(Date.now());
   const activeHikeId = useRef<string | null>(null);
-  const pauseResumeInFlight = useRef(false);
+  const lifecycleCommandInFlight = useRef(false);
 
   const updateOperationalState = useCallback((update: Partial<RecordingOperationalState>) => {
     setOperational((current) => updateOperationalRecordingState(
@@ -212,26 +220,39 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [handleNewLocation]);
 
   const startRecording = async () => {
-    if (isRecording || transientLifecycle === "preparing") return;
-
-    setRecordingSnapshot(null);
-    setTransientLifecycle("preparing");
-    setOperational((current) => ({ ...current, gps: "acquiring" }));
-
+    if (isRecording || transientLifecycle === "preparing" || lifecycleCommandInFlight.current) return false;
+    lifecycleCommandInFlight.current = true;
     try {
-      const permissions = await backgroundLocation.requestTrackingPermission();
+      setRecordingSnapshot(null);
+      setTransientLifecycle("preparing");
+      setOperational((current) => ({ ...current, gps: "acquiring" }));
+      if (!user?.id) {
+        setTransientLifecycle("start_failed");
+        setOperational((current) => ({ ...current, storage: "unavailable" }));
+        return false;
+      }
+
+      let permissions;
+      try {
+        permissions = await backgroundLocation.requestTrackingPermission();
+      } catch (error) {
+        logger.warn("Error requesting location permissions", error);
+        setOperational((current) => ({ ...current, gps: "unavailable" }));
+        setTransientLifecycle("start_failed");
+        return false;
+      }
       if (!permissions.foregroundGranted) {
         setOperational((current) => ({ ...current, gps: "permission_denied" }));
         setTransientLifecycle("start_failed");
         Alert.alert("Permission Required", "Pathify needs location access to record your journey.");
-        return;
+        return false;
       }
 
       if (!permissions.servicesEnabled) {
         setOperational((current) => ({ ...current, gps: "unavailable" }));
         setTransientLifecycle("start_failed");
         Alert.alert("GPS Required", "Please enable GPS/Location services to start recording.");
-        return;
+        return false;
       }
 
       if (!permissions.backgroundGranted) {
@@ -242,89 +263,79 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         logger.warn("Background permission was not granted");
       }
-    } catch (error) {
-      logger.warn("Error requesting location permissions", error);
-      setOperational((current) => ({ ...current, gps: "unavailable" }));
-      setTransientLifecycle("start_failed");
-      return;
-    }
 
-    const recordedAt = new Date().toISOString();
-    let seed: TrackingCoordinate;
-    try {
-      seed = await backgroundLocation.getCurrentCoordinate();
-    } catch (error) {
-      logger.warn("Could not obtain the initial recording location", error);
-      setOperational((current) => ({ ...current, gps: "unavailable" }));
-      setTransientLifecycle("start_failed");
-      return;
-    }
+      let seed: TrackingCoordinate;
+      try {
+        seed = await backgroundLocation.getCurrentCoordinate();
+      } catch (error) {
+        logger.warn("Could not obtain the initial recording location", error);
+        setOperational((current) => ({ ...current, gps: "unavailable" }));
+        setTransientLifecycle("start_failed");
+        return false;
+      }
 
-    const hikeId = createLocalId("hike");
-    const deviceSessionId = createLocalId("session");
-    const segmentId = createLocalId("segment");
-    try {
       const repository = await getRecordingRepository();
       if (!repository) throw new Error("Durable recording is only available in the native app.");
-      await repository.createHike({
-        clientHikeId: hikeId,
-        lifecycle: "recording",
-        startedAt: recordedAt,
-        createdAt: recordedAt,
+      const result = await startDurableRecording({
+        location: backgroundLocation,
+        repository,
+        createId: (prefix) => createLocalId(prefix),
+        now: () => new Date().toISOString(),
+      }, {
+        ownerId: user.id,
         metadata: { source: "mobile_recorder" },
+        seed: {
+          latitude: seed.latitude,
+          longitude: seed.longitude,
+          altitudeM: seed.altitude,
+          observedAt: seed.observedAt,
+          receivedAt: seed.receivedAt,
+          horizontalAccuracyM: seed.horizontalAccuracyM,
+          verticalAccuracyM: seed.verticalAccuracyM,
+          speedMps: seed.speedMps,
+          headingDegrees: seed.headingDegrees,
+          providerTimestampRaw: seed.providerTimestampRaw,
+          normalizationError: seed.normalizationError,
+        },
       });
-      await repository.activateRecordingSession(
-        { hikeId, deviceSessionId, segmentId, nextSequence: 0 },
-        recordedAt
-      );
-      await repository.persistActiveLocationBatch([{
-        latitude: seed.latitude,
-        longitude: seed.longitude,
-        altitudeM: seed.altitude,
-        observedAt: seed.observedAt,
-        receivedAt: seed.receivedAt,
-        horizontalAccuracyM: seed.horizontalAccuracyM,
-        verticalAccuracyM: seed.verticalAccuracyM,
-        speedMps: seed.speedMps,
-        headingDegrees: seed.headingDegrees,
-        providerTimestampRaw: seed.providerTimestampRaw,
-        normalizationError: seed.normalizationError,
-      }]);
-      await repository.recordActiveSegmentTransition({
-        id: createLocalId("event"),
-        eventType: "recording_started",
-        lifecycleFrom: "preparing",
-        lifecycleTo: "recording",
-        occurredAt: recordedAt,
-        recordedAt,
-      });
-      activeHikeId.current = hikeId;
+      activeHikeId.current = result.hikeId;
+      setTransientLifecycle("recording");
+      setOperational((current) => ({ ...current, gps: "good", storage: "healthy" }));
+      try {
+        const snapshot = await refreshCanonicalSnapshot(result.hikeId);
+        if (!snapshot) throw new Error("Committed recording snapshot was unavailable.");
+      } catch (refreshError) {
+        logger.error("Recording started but its UI projection could not be refreshed", refreshError);
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+      }
+      setIsLocked(false);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return true;
     } catch (error) {
-      logger.error("Failed to create durable local hike", error);
-      setOperational((current) => ({ ...current, storage: "write_failed" }));
-      setTransientLifecycle("start_failed");
-      return;
+      logger.error("Failed to start durable recording", error);
+      setOperational((current) => ({
+        ...current,
+        gps: error instanceof RecordingLifecycleCoordinatorError
+          && (error.stage === "native_start" || error.compensationFailed)
+          ? "unavailable"
+          : current.gps,
+        storage: !(error instanceof RecordingLifecycleCoordinatorError)
+          || error.stage === "prepare"
+          || error.stage === "confirm_start"
+          || error.compensationFailed
+          ? "write_failed"
+          : current.storage,
+      }));
+      setTransientLifecycle(startFailureRetainsPreparedIntent(error) ? "preparing" : "start_failed");
+      return false;
+    } finally {
+      lifecycleCommandInFlight.current = false;
     }
-
-    try {
-      await backgroundLocation.startBackgroundUpdates();
-    } catch (error) {
-      logger.error("Failed to start background location updates", error);
-      setOperational((current) => ({ ...current, gps: "unavailable" }));
-      setTransientLifecycle("start_failed");
-      return;
-    }
-
-    await refreshCanonicalSnapshot(hikeId);
-    setTransientLifecycle("draft");
-    setOperational((current) => ({ ...current, gps: "good", storage: "healthy" }));
-    setIsLocked(false);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
   const pauseRecording = async () => {
-    if (recordingState.lifecycle !== "recording" || pauseResumeInFlight.current) return;
-    pauseResumeInFlight.current = true;
+    if (recordingState.lifecycle !== "recording" || lifecycleCommandInFlight.current) return;
+    lifecycleCommandInFlight.current = true;
     try {
       const repository = await getRecordingRepository();
       if (!repository) throw new Error("Durable recording is only available in the native app.");
@@ -360,13 +371,13 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : current.storage,
       }));
     } finally {
-      pauseResumeInFlight.current = false;
+      lifecycleCommandInFlight.current = false;
     }
   };
 
   const resumeRecording = async () => {
-    if (recordingState.lifecycle !== "paused" || pauseResumeInFlight.current) return;
-    pauseResumeInFlight.current = true;
+    if (recordingState.lifecycle !== "paused" || lifecycleCommandInFlight.current) return;
+    lifecycleCommandInFlight.current = true;
     try {
       const repository = await getRecordingRepository();
       if (!repository) throw new Error("Durable recording is only available in the native app.");
@@ -402,42 +413,56 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : current.storage,
       }));
     } finally {
-      pauseResumeInFlight.current = false;
+      lifecycleCommandInFlight.current = false;
     }
   };
 
   const finishRecording = async () => {
-    if (!isRecording) return;
-    try {
-      await backgroundLocation.stopBackgroundUpdates();
-    } catch (error) {
-      logger.error("Failed to stop location updates", error);
-    }
-
-    const at = new Date().toISOString();
+    if (!isRecording || lifecycleCommandInFlight.current) return null;
+    lifecycleCommandInFlight.current = true;
     try {
       const repository = await getRecordingRepository();
-      const recorded = await repository?.recordActiveSegmentTransition({
-        id: createLocalId("event"),
-        eventType: "completed",
-        lifecycleFrom: isPaused ? "paused" : recordingState.lifecycle,
-        lifecycleTo: "completed_local",
-        occurredAt: at,
-        recordedAt: at,
+      if (!repository) throw new Error("Durable recording is only available in the native app.");
+      const result = await finishDurableRecording({
+        location: backgroundLocation,
+        repository,
+        createId: (prefix) => createLocalId(prefix),
+        now: () => new Date().toISOString(),
       });
-      if (!recorded) throw new Error("No active durable recording session.");
-      await refreshCanonicalSnapshot();
-      await repository?.clearActiveRecordingSession();
+      setRecordingSnapshot((current) => current
+        ? { ...current, hike: { ...current.hike, lifecycle: "completed_local" } }
+        : current);
+      try {
+        const snapshot = await refreshCanonicalSnapshot(result.hikeId);
+        if (!snapshot) throw new Error("Committed completion snapshot was unavailable.");
+      } catch (refreshError) {
+        logger.error("Completion committed but its UI projection could not be refreshed", refreshError);
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+      }
       activeHikeId.current = null;
+      setTransientLifecycle("completed_local");
+      setIsLocked(false);
+      setOperational((current) => ({ ...current, gps: "unknown" }));
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return result;
     } catch (error) {
-      logger.error("Failed to persist completion transition", error);
-      setOperational((current) => ({ ...current, storage: "write_failed" }));
-      return;
+      logger.error("Failed to finish durable recording", error);
+      setOperational((current) => ({
+        ...current,
+        gps: error instanceof RecordingLifecycleCoordinatorError
+          && (error.stage === "native_stop" || error.compensationFailed)
+          ? "unavailable"
+          : current.gps,
+        storage: !(error instanceof RecordingLifecycleCoordinatorError)
+          || error.stage === "finish_intent"
+          || error.stage === "finalize_finish"
+          ? "write_failed"
+          : current.storage,
+      }));
+      return null;
+    } finally {
+      lifecycleCommandInFlight.current = false;
     }
-
-    setIsLocked(false);
-    setOperational((current) => ({ ...current, gps: "unknown" }));
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
   return (

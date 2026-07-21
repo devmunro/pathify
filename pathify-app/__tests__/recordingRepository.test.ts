@@ -25,6 +25,20 @@ class FakeRecordingDatabase implements RecordingDatabase {
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
+    if (sql.includes("SET distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?")) {
+      this.summaryRow = {
+        ...(this.summaryRow ?? {}),
+        distance_m: params[0],
+        elevation_gain_m: params[1],
+        elevation_loss_m: params[2],
+        highest_altitude_m: params[3],
+        lowest_altitude_m: params[4],
+        point_count: params[5],
+        metric_state: "provisional",
+        metric_version_json: params[6],
+        updated_at: params[7],
+      };
+    }
     if (sql.includes("UPDATE hikes") && sql.includes("AND lifecycle = ?")) {
       const expected = params.at(-1);
       if (this.lifecycleRow?.lifecycle !== expected) return { ...result, changes: 0 };
@@ -34,6 +48,11 @@ class FakeRecordingDatabase implements RecordingDatabase {
     if (sql.includes("INSERT INTO sync_outbox")) this.outboxCount += 1;
     if (sql.includes("local_database_metadata") && sql.includes("INSERT")) this.session = String(params[1]);
     if (sql.includes("UPDATE local_database_metadata")) this.session = String(params[0]);
+    if (sql.includes("DELETE FROM local_database_metadata")) this.session = null;
+    if (sql.includes("SET lifecycle = 'start_failed'")) {
+      this.lifecycleRow = { lifecycle: "start_failed" };
+      if (this.hikeRow) this.hikeRow = { ...this.hikeRow, lifecycle: "start_failed" };
+    }
     return result;
   }
 
@@ -108,6 +127,30 @@ class TransitionRollbackDatabase extends FakeRecordingDatabase {
       this.outboxCount = outboxCount;
       this.session = session;
       this.lifecycleRow = lifecycleRow;
+      throw error;
+    }
+  }
+}
+
+class StartRollbackDatabase extends FakeRecordingDatabase {
+  override async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
+    if (sql.includes("INSERT INTO hike_summaries")) throw new Error("simulated start preparation failure");
+    return super.runAsync(sql, ...params);
+  }
+
+  override async withExclusiveTransactionAsync(
+    task: (transaction: RecordingTransaction) => Promise<void>
+  ): Promise<void> {
+    const statementCount = this.statements.length;
+    const outboxCount = this.outboxCount;
+    const session = this.session;
+    this.transactionCount += 1;
+    try {
+      await task(this);
+    } catch (error) {
+      this.statements.length = statementCount;
+      this.outboxCount = outboxCount;
+      this.session = session;
       throw error;
     }
   }
@@ -655,5 +698,300 @@ describe("PATH-014 recorder schema", () => {
     await expect(new RecordingRepository(database).pruneAbandonedDrafts("2026-07-05T00:00:00.000Z")).resolves.toBe(1);
     const deletedTables = database.statements.filter(({ sql }) => sql.startsWith("DELETE FROM")).map(({ sql }) => sql.match(/DELETE FROM (\w+)/)?.[1]);
     expect(deletedTables).toEqual(["sync_outbox", "observed_points", "segment_events", "hike_summaries", "hikes"]);
+  });
+});
+
+describe("PATH-022 atomic recorder lifecycle", () => {
+  const seed = {
+    latitude: 54,
+    longitude: -2,
+    altitudeM: 100,
+    observedAt: "2026-07-12T09:00:00.000Z",
+    receivedAt: "2026-07-12T09:00:00.100Z",
+    horizontalAccuracyM: 3,
+    verticalAccuracyM: 5,
+    speedMps: 0,
+    headingDegrees: null,
+  };
+
+  it("prepares the hike, seed, summary, and pending start session in one transaction", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+
+    const saved = await repository.prepareRecordingStart({
+      operationId: "operation-start",
+      startEventId: "event-start",
+      hike: {
+        clientHikeId: "hike-start",
+        ownerId: "owner-1",
+        startedAt: "2026-07-12T09:00:00.000Z",
+        createdAt: "2026-07-12T09:00:00.000Z",
+      },
+      deviceSessionId: "session-start",
+      segmentId: "segment-start",
+      seed,
+    });
+
+    expect(database.transactionCount).toBe(1);
+    expect(saved).toMatchObject({ hikeId: "hike-start", sequence: 0, accepted: true });
+    expect(database.statements.find(({ sql }) => sql.includes("INSERT INTO hikes"))?.sql).toContain("'preparing'");
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"))).toHaveLength(1);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({
+      hikeId: "hike-start",
+      nextSequence: 1,
+      metricAccumulator: { pointCount: 1 },
+      pendingOperation: { id: "operation-start", type: "start", eventId: "event-start" },
+    });
+  });
+
+  it("rolls every prepared-start row back when any preparation statement fails", async () => {
+    const database = new StartRollbackDatabase();
+    const repository = new RecordingRepository(database);
+
+    await expect(repository.prepareRecordingStart({
+      operationId: "operation-start",
+      startEventId: "event-start",
+      hike: { clientHikeId: "hike-start", ownerId: "owner-1", startedAt: seed.observedAt, createdAt: seed.observedAt },
+      deviceSessionId: "session-start",
+      segmentId: "segment-start",
+      seed,
+    })).rejects.toThrow("simulated start preparation failure");
+
+    expect(database.statements).toHaveLength(0);
+    expect(database.session).toBeNull();
+    expect(database.outboxCount).toBe(0);
+  });
+
+  it("never overwrites an existing active session during start preparation", async () => {
+    const database = new FakeRecordingDatabase();
+    database.session = JSON.stringify({
+      hikeId: "existing-hike", deviceSessionId: "existing-session", segmentId: "existing-segment", nextSequence: 3,
+    });
+    const repository = new RecordingRepository(database);
+
+    await expect(repository.prepareRecordingStart({
+      operationId: "operation-start",
+      startEventId: "event-start",
+      hike: { clientHikeId: "hike-start", ownerId: "owner-1", startedAt: seed.observedAt, createdAt: seed.observedAt },
+      deviceSessionId: "session-start",
+      segmentId: "segment-start",
+      seed,
+    })).rejects.toThrow("active recording session");
+
+    expect(database.statements).toHaveLength(0);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ hikeId: "existing-hike", nextSequence: 3 });
+  });
+
+  it("confirms start with one lifecycle/event/outbox transaction and clears intent", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.prepareRecordingStart({
+      operationId: "operation-start",
+      startEventId: "event-start",
+      hike: { clientHikeId: "hike-start", ownerId: "owner-1", startedAt: seed.observedAt, createdAt: seed.observedAt },
+      deviceSessionId: "session-start",
+      segmentId: "segment-start",
+      seed,
+    });
+    database.lifecycleRow = { lifecycle: "preparing" };
+
+    await expect(repository.confirmPreparedStart({
+      hikeId: "hike-start",
+      operationId: "operation-start",
+      occurredAt: "2026-07-12T09:00:01.000Z",
+      recordedAt: "2026-07-12T09:00:01.000Z",
+    })).resolves.toBe("hike-start");
+
+    expect(database.lifecycleRow).toEqual({ lifecycle: "recording" });
+    expect(JSON.parse(database.session ?? "{}")).not.toHaveProperty("pendingOperation");
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO segment_events"))).toHaveLength(1);
+    expect(database.statements.filter(({ sql }) => sql.includes("'hike'") && sql.includes("'create'"))).toHaveLength(1);
+  });
+
+  it("rolls Recording publication back when its start event cannot persist", async () => {
+    const database = new TransitionRollbackDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.prepareRecordingStart({
+      operationId: "operation-start",
+      startEventId: "event-start",
+      hike: { clientHikeId: "hike-start", ownerId: "owner-1", startedAt: seed.observedAt, createdAt: seed.observedAt },
+      deviceSessionId: "session-start",
+      segmentId: "segment-start",
+      seed,
+    });
+    database.lifecycleRow = { lifecycle: "preparing" };
+    const sessionWithIntent = database.session;
+
+    await expect(repository.confirmPreparedStart({
+      hikeId: "hike-start",
+      operationId: "operation-start",
+      occurredAt: "2026-07-12T09:00:01.000Z",
+      recordedAt: "2026-07-12T09:00:01.000Z",
+    })).rejects.toThrow("simulated transition failure");
+
+    expect(database.lifecycleRow).toEqual({ lifecycle: "preparing" });
+    expect(database.session).toBe(sessionWithIntent);
+    expect(database.statements.some(({ sql }) => sql.includes("'hike'") && sql.includes("'create'"))).toBe(false);
+  });
+
+  it("commits finish intent before completion and removes the matching session atomically", async () => {
+    const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "recording" };
+    database.eventRows = [{ event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" }];
+    database.summaryRow = {
+      distance_m: 0, elapsed_time_s: 0, moving_time_s: 0, paused_time_s: 0,
+      elevation_gain_m: 0, elevation_loss_m: 0, highest_altitude_m: 100, lowest_altitude_m: 100,
+      point_count: 1, metric_state: "provisional", metric_version_json: null, updated_at: seed.receivedAt,
+    };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession({
+      hikeId: "hike-finish",
+      deviceSessionId: "session-finish",
+      segmentId: "segment-finish",
+      nextSequence: 1,
+      metricProcessorVersion: "local-metrics-v2",
+      metricAccumulator: {
+        distanceM: 0, elevationGainM: 0, elevationLossM: 0, highestAltitudeM: 100, lowestAltitudeM: 100,
+        pointCount: 1, lastAcceptedSequence: 0, lastDistancePoint: null, elevationSegmentId: "segment-finish",
+        elevationBaselineM: 100, elevationCandidateHighM: 100, elevationCandidateLowM: 100,
+      },
+    }, seed.receivedAt);
+
+    const intent = await repository.beginRecordingFinish({
+      operationId: "operation-finish",
+      finishEventId: "event-finish",
+      requestedAt: "2026-07-12T09:10:00.000Z",
+    });
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({
+      pendingOperation: { type: "finish", priorLifecycle: "recording" },
+    });
+
+    await expect(repository.finalizeRecordingFinish({
+      ...intent,
+      occurredAt: "2026-07-12T09:10:01.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+    })).resolves.toBe("hike-finish");
+
+    expect(database.lifecycleRow).toEqual({ lifecycle: "completed_local" });
+    expect(database.session).toBeNull();
+    expect(database.statements.some(({ sql }) => sql.includes("'summary'") && sql.includes("'update'"))).toBe(true);
+    expect(database.statements.some(({ sql }) => sql.includes("'hike'") && sql.includes("'update'"))).toBe(true);
+  });
+
+  it("rewrites stale numeric summary fields when finalization rebuilds the metric accumulator", async () => {
+    const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "recording" };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-rebuild", device_session_id: "session-rebuild", sequence: 0,
+      segment_id: "segment-rebuild", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: seed.observedAt, received_at: seed.receivedAt, horizontal_accuracy_m: 3,
+      vertical_accuracy_m: 5, speed_m_s: 0, heading_degrees: null, accepted: 1,
+      rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.summaryRow = {
+      distance_m: 999, elapsed_time_s: 0, moving_time_s: 0, paused_time_s: 0,
+      elevation_gain_m: 999, elevation_loss_m: 999, highest_altitude_m: 999,
+      lowest_altitude_m: -999, point_count: 99, metric_state: "provisional",
+      metric_version_json: null, updated_at: seed.receivedAt,
+    };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession({
+      hikeId: "hike-rebuild",
+      deviceSessionId: "session-rebuild",
+      segmentId: "segment-rebuild",
+      nextSequence: 1,
+    }, seed.receivedAt);
+    const intent = await repository.beginRecordingFinish({
+      operationId: "operation-rebuild",
+      finishEventId: "event-rebuild",
+      requestedAt: "2026-07-12T09:10:00.000Z",
+    });
+
+    await repository.finalizeRecordingFinish({
+      ...intent,
+      occurredAt: "2026-07-12T09:10:01.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+    });
+
+    expect(database.summaryRow).toMatchObject({
+      distance_m: 0,
+      elevation_gain_m: 0,
+      elevation_loss_m: 0,
+      highest_altitude_m: 100,
+      lowest_altitude_m: 100,
+      point_count: 1,
+      metric_state: "provisional",
+    });
+    const summaryOutbox = database.statements.find(
+      ({ sql }) => sql.includes("INSERT INTO sync_outbox") && sql.includes("'summary'")
+    );
+    expect(JSON.parse(String(summaryOutbox?.params[3]))).toMatchObject({
+      distance_m: 0,
+      elevation_gain_m: 0,
+      elevation_loss_m: 0,
+      highest_altitude_m: 100,
+      lowest_altitude_m: 100,
+      point_count: 1,
+    });
+  });
+
+  it("rolls lifecycle back and preserves finish intent when a completion fact fails", async () => {
+    const database = new TransitionRollbackDatabase();
+    database.lifecycleRow = { lifecycle: "recording" };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-finish", deviceSessionId: "session-finish", segmentId: "segment-finish", nextSequence: 0 },
+      seed.receivedAt
+    );
+    const intent = await repository.beginRecordingFinish({
+      operationId: "operation-finish",
+      finishEventId: "event-finish",
+      requestedAt: "2026-07-12T09:10:00.000Z",
+    });
+    const sessionWithIntent = database.session;
+
+    await expect(repository.finalizeRecordingFinish({
+      ...intent,
+      occurredAt: "2026-07-12T09:10:01.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+    })).rejects.toThrow("simulated transition failure");
+
+    expect(database.lifecycleRow).toEqual({ lifecycle: "recording" });
+    expect(database.session).toBe(sessionWithIntent);
+  });
+
+  it("preserves pending operation and metric checkpoint when recovery rebuilds working refs", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-recover-intent", server_hike_id: null, owner_id: "owner-1", route_id: null,
+      lifecycle: "recording", title: "", notes: null, started_at: seed.observedAt, finished_at: null,
+      latest_sequence: 0, created_at: seed.observedAt, updated_at: seed.receivedAt,
+    };
+    database.pointRows = [{
+      id: 1, hike_id: "hike-recover-intent", device_session_id: "session-recover", sequence: 0,
+      segment_id: "segment-recover", latitude: 54, longitude: -2, altitude_m: 100,
+      observed_at: seed.observedAt, received_at: seed.receivedAt, horizontal_accuracy_m: 3,
+      vertical_accuracy_m: 5, speed_m_s: 0, heading_degrees: null, accepted: 1,
+      rejection_reason: null, processing_version: "gps-filter-v2",
+    }];
+    database.eventRows = [{ event_type: "recording_started", occurred_at: seed.observedAt }];
+    database.session = JSON.stringify({
+      hikeId: "hike-recover-intent", deviceSessionId: "session-recover", segmentId: "segment-recover",
+      nextSequence: 1, metricProcessorVersion: "local-metrics-v2",
+      metricAccumulator: { pointCount: 1, lastAcceptedSequence: 0 },
+      pendingOperation: {
+        id: "finish-operation", type: "finish", eventId: "finish-event",
+        requestedAt: "2026-07-12T09:10:00.000Z", priorLifecycle: "recording",
+      },
+    });
+
+    const recovered = await new RecordingRepository(database).recoverActiveRecording();
+
+    expect(recovered?.session).toMatchObject({
+      nextSequence: 1,
+      metricProcessorVersion: "local-metrics-v2",
+      metricAccumulator: { pointCount: 1, lastAcceptedSequence: 0 },
+      pendingOperation: { id: "finish-operation", type: "finish", priorLifecycle: "recording" },
+    });
   });
 });

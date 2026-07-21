@@ -83,7 +83,23 @@ export type ActiveRecordingSession = {
     & { speedMps?: number | null };
   metricProcessorVersion?: string;
   metricAccumulator?: MetricAccumulator;
+  pendingOperation?: PendingRecordingOperation;
 };
+
+export type PendingRecordingOperation =
+  | {
+      id: string;
+      type: "start";
+      eventId: string;
+      requestedAt: string;
+    }
+  | {
+      id: string;
+      type: "finish";
+      eventId: string;
+      requestedAt: string;
+      priorLifecycle: "recording" | "paused" | "interrupted";
+    };
 
 export type ObservedPointInput = {
   latitude: number;
@@ -135,6 +151,39 @@ export type PauseResumeTransitionInput =
     });
 
 export type PauseResumeTransitionResult = "applied" | "already_applied";
+
+export type PrepareRecordingStartInput = {
+  operationId: string;
+  startEventId: string;
+  hike: Omit<LocalHikeInsert, "lifecycle" | "ownerId"> & { ownerId: string };
+  deviceSessionId: string;
+  segmentId: string;
+  seed: ObservedPointInput;
+};
+
+export type ConfirmRecordingStartInput = {
+  hikeId: string;
+  operationId: string;
+  occurredAt: string;
+  recordedAt: string;
+};
+
+export type BeginRecordingFinishInput = {
+  operationId: string;
+  finishEventId: string;
+  requestedAt: string;
+};
+
+export type RecordingFinishIntent = {
+  hikeId: string;
+  operationId: string;
+  priorLifecycle: "recording" | "paused" | "interrupted";
+};
+
+export type FinalizeRecordingFinishInput = RecordingFinishIntent & {
+  occurredAt: string;
+  recordedAt: string;
+};
 
 type LocalHikeRow = {
   client_hike_id: string;
@@ -231,6 +280,27 @@ export class InvalidPauseResumeTransitionError extends Error {
   }
 }
 
+export class ActiveRecordingOperationConflictError extends Error {
+  constructor(message = "Another durable recorder operation is already active.") {
+    super(message);
+    this.name = "ActiveRecordingOperationConflictError";
+  }
+}
+
+export class RecordingOperationMismatchError extends Error {
+  constructor(operationId: string) {
+    super(`The active recorder operation does not match ${operationId}.`);
+    this.name = "RecordingOperationMismatchError";
+  }
+}
+
+export class RejectedInitialLocationError extends Error {
+  constructor(reason: string | null) {
+    super(`The initial recording location was rejected${reason ? `: ${reason}` : "."}`);
+    this.name = "RejectedInitialLocationError";
+  }
+}
+
 export function createLocalPointId(hikeId: string, deviceSessionId: string, sequence: number): string {
   return `${hikeId}:${deviceSessionId}:${sequence}`;
 }
@@ -238,6 +308,320 @@ export function createLocalPointId(hikeId: string, deviceSessionId: string, sequ
 /** Persistence boundary for the durable local recorder domain. */
 export class RecordingRepository {
   constructor(private readonly database: RecordingDatabase) {}
+
+  /**
+   * Creates the Preparing hike, summary, active checkpoint, and verified seed
+   * observation in one transaction. No public Recording lifecycle exists yet.
+   */
+  async prepareRecordingStart(input: PrepareRecordingStartInput): Promise<PersistedObservedPoint> {
+    let prepared: PersistedObservedPoint | null = null;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      if (input.hike.ownerId.trim().length === 0) {
+        throw new ActiveRecordingOperationConflictError("A durable recording requires an authenticated owner.");
+      }
+      if (await this.getActiveSession(transaction)) {
+        throw new ActiveRecordingOperationConflictError("An active recording session already exists.");
+      }
+      const activeHike = await transaction.getFirstAsync<{ client_hike_id: string }>(
+        `SELECT client_hike_id FROM hikes
+         WHERE lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
+         ORDER BY started_at DESC LIMIT 1`
+      );
+      if (activeHike) {
+        throw new ActiveRecordingOperationConflictError(`Active hike ${activeHike.client_hike_id} has no session.`);
+      }
+
+      await transaction.runAsync(
+        `INSERT INTO hikes (
+          client_hike_id, owner_id, route_id, lifecycle, title, notes, started_at,
+          metadata_json, created_at, updated_at
+        ) VALUES (?, ?, ?, 'preparing', ?, ?, ?, ?, ?, ?)`,
+        input.hike.clientHikeId,
+        input.hike.ownerId ?? null,
+        input.hike.routeId ?? null,
+        input.hike.title ?? "",
+        input.hike.notes ?? null,
+        input.hike.startedAt,
+        JSON.stringify(input.hike.metadata ?? {}),
+        input.hike.createdAt,
+        input.hike.createdAt
+      );
+      await transaction.runAsync(
+        "INSERT INTO hike_summaries (hike_id, updated_at) VALUES (?, ?)",
+        input.hike.clientHikeId,
+        input.hike.createdAt
+      );
+
+      const session: ActiveRecordingSession = {
+        hikeId: input.hike.clientHikeId,
+        deviceSessionId: input.deviceSessionId,
+        segmentId: input.segmentId,
+        nextSequence: 0,
+        pendingOperation: {
+          id: input.operationId,
+          type: "start",
+          eventId: input.startEventId,
+          requestedAt: input.hike.createdAt,
+        },
+      };
+      const validation = validationForDeliveredPoint(input.seed, session, "recording");
+      if (!validation.accepted) throw new RejectedInitialLocationError(validation.rejectionReason);
+      const saved: PersistedObservedPoint = {
+        ...input.seed,
+        hikeId: session.hikeId,
+        deviceSessionId: session.deviceSessionId,
+        segmentId: session.segmentId,
+        sequence: session.nextSequence++,
+        accepted: true,
+        rejectionReason: null,
+        processingVersion: validation.processingVersion,
+      };
+      await insertObservedPointAndOutbox(transaction, saved);
+      updateSessionObservationState(session, saved);
+      const accumulator = accumulateMetricPoint(initialMetricAccumulator(), toMetricPointFromPersisted(saved));
+      session.metricProcessorVersion = METRIC_PROCESSOR_VERSION;
+      session.metricAccumulator = accumulator;
+      await transaction.runAsync(
+        `UPDATE hike_summaries SET
+          distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?, highest_altitude_m = ?, lowest_altitude_m = ?,
+          point_count = ?, metric_state = 'provisional', metric_version_json = ?, updated_at = ?
+         WHERE hike_id = ?`,
+        accumulator.distanceM,
+        accumulator.elevationGainM,
+        accumulator.elevationLossM,
+        accumulator.highestAltitudeM,
+        accumulator.lowestAltitudeM,
+        accumulator.pointCount,
+        JSON.stringify(metricVersion(saved.receivedAt, saved.sequence)),
+        saved.receivedAt,
+        saved.hikeId
+      );
+      await transaction.runAsync(
+        "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+        saved.sequence,
+        saved.receivedAt,
+        saved.hikeId
+      );
+      await transaction.runAsync(
+        "INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)",
+        ACTIVE_RECORDING_SESSION_KEY,
+        JSON.stringify(session),
+        saved.receivedAt
+      );
+      prepared = saved;
+    });
+    if (!prepared) throw new Error("Recorder start preparation did not produce a seed observation.");
+    return prepared;
+  }
+
+  /** Publishes Recording only after the coordinator verifies the native task. */
+  async confirmPreparedStart(input: ConfirmRecordingStartInput): Promise<string> {
+    let hikeId: string | null = null;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.requireActiveSession(transaction);
+      const pending = requirePendingStart(session, input.operationId, input.hikeId);
+      const transition = await this.applySegmentTransition(
+        transaction,
+        session,
+        {
+          id: pending.eventId,
+          eventType: "recording_started",
+          lifecycleFrom: "preparing",
+          lifecycleTo: "recording",
+          occurredAt: input.occurredAt,
+          recordedAt: input.recordedAt,
+          metadata: { operation_id: pending.id },
+        },
+        "preparing"
+      );
+      if (transition !== "applied") {
+        throw new RecordingOperationMismatchError(input.operationId);
+      }
+      delete session.pendingOperation;
+      await writeActiveSession(transaction, session, input.recordedAt);
+      await transaction.runAsync(
+        `INSERT INTO sync_outbox (
+          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+        ) VALUES (?, ?, 'hike', ?, 'create', ?, ?, ?)`,
+        `${session.hikeId}:hike:create`,
+        session.hikeId,
+        session.hikeId,
+        JSON.stringify({ client_hike_id: session.hikeId, lifecycle: "recording" }),
+        input.recordedAt,
+        input.recordedAt
+      );
+      hikeId = session.hikeId;
+    });
+    if (!hikeId) throw new RecordingOperationMismatchError(input.operationId);
+    return hikeId;
+  }
+
+  /** Marks a prepared start terminal without deleting its audit evidence. */
+  async failPreparedStart(hikeId: string, operationId: string, failedAt: string): Promise<boolean> {
+    let failed = false;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.getActiveSession(transaction);
+      if (!session || session.hikeId !== hikeId) return;
+      requirePendingStart(session, operationId, hikeId);
+      const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
+        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        hikeId
+      );
+      if (!hike) throw new MissingActiveHikeError(hikeId);
+      if (hike.lifecycle !== "preparing") {
+        throw new LifecycleTransitionConflictError("preparing", hike.lifecycle);
+      }
+      const update = await transaction.runAsync(
+        `UPDATE hikes SET lifecycle = 'start_failed', updated_at = ?
+         WHERE client_hike_id = ? AND lifecycle = 'preparing'`,
+        failedAt,
+        hikeId
+      );
+      if (update.changes !== 1) throw new LifecycleTransitionConflictError("preparing", hike.lifecycle);
+      await transaction.runAsync("DELETE FROM sync_outbox WHERE hike_id = ?", hikeId);
+      const removedSession = await transaction.runAsync(
+        "DELETE FROM local_database_metadata WHERE key = ?",
+        ACTIVE_RECORDING_SESSION_KEY
+      );
+      if (removedSession.changes !== 1) throw new MissingActiveRecordingSessionError();
+      failed = true;
+    });
+    return failed;
+  }
+
+  /** Persists finish intent before the native task is touched. */
+  async beginRecordingFinish(input: BeginRecordingFinishInput): Promise<RecordingFinishIntent> {
+    let intent: RecordingFinishIntent | null = null;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.requireActiveSession(transaction);
+      if (session.pendingOperation) throw new ActiveRecordingOperationConflictError();
+      const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
+        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        session.hikeId
+      );
+      if (!hike) throw new MissingActiveHikeError(session.hikeId);
+      if (!isFinishableLifecycle(hike.lifecycle)) {
+        throw new ActiveRecordingOperationConflictError(`Cannot finish a ${hike.lifecycle} hike.`);
+      }
+      session.pendingOperation = {
+        id: input.operationId,
+        type: "finish",
+        eventId: input.finishEventId,
+        requestedAt: input.requestedAt,
+        priorLifecycle: hike.lifecycle,
+      };
+      await writeActiveSession(transaction, session, input.requestedAt);
+      intent = { hikeId: session.hikeId, operationId: input.operationId, priorLifecycle: hike.lifecycle };
+    });
+    if (!intent) throw new RecordingOperationMismatchError(input.operationId);
+    return intent;
+  }
+
+  async cancelRecordingFinish(intent: RecordingFinishIntent, cancelledAt: string): Promise<boolean> {
+    let cancelled = false;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.getActiveSession(transaction);
+      if (!session || session.hikeId !== intent.hikeId) return;
+      requirePendingFinish(session, intent);
+      delete session.pendingOperation;
+      await writeActiveSession(transaction, session, cancelledAt);
+      cancelled = true;
+    });
+    return cancelled;
+  }
+
+  /** Commits CompletedLocal, final checkpoint/outbox facts, and session removal together. */
+  async finalizeRecordingFinish(input: FinalizeRecordingFinishInput): Promise<string> {
+    let hikeId: string | null = null;
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const session = await this.requireActiveSession(transaction);
+      const pending = requirePendingFinish(session, input);
+      const transition = await this.applySegmentTransition(
+        transaction,
+        session,
+        {
+          id: pending.eventId,
+          eventType: "completed",
+          lifecycleFrom: pending.priorLifecycle,
+          lifecycleTo: "completed_local",
+          occurredAt: input.occurredAt,
+          recordedAt: input.recordedAt,
+          metadata: { operation_id: pending.id },
+        },
+        pending.priorLifecycle
+      );
+      if (transition !== "applied") throw new RecordingOperationMismatchError(input.operationId);
+
+      const accumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
+        && session.metricAccumulator
+        ? session.metricAccumulator
+        : await rebuildMetricAccumulator(transaction, session.hikeId);
+      const updatedSummary = await transaction.runAsync(
+        `UPDATE hike_summaries
+         SET distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+           highest_altitude_m = ?, lowest_altitude_m = ?, point_count = ?,
+           metric_state = 'provisional', metric_version_json = ?, updated_at = ?
+         WHERE hike_id = ?`,
+        accumulator.distanceM,
+        accumulator.elevationGainM,
+        accumulator.elevationLossM,
+        accumulator.highestAltitudeM,
+        accumulator.lowestAltitudeM,
+        accumulator.pointCount,
+        JSON.stringify(metricVersion(input.recordedAt, accumulator.lastAcceptedSequence)),
+        input.recordedAt,
+        session.hikeId
+      );
+      if (updatedSummary.changes !== 1) {
+        throw new Error(`Missing local summary for hike ${session.hikeId}.`);
+      }
+      const summary = await transaction.getFirstAsync<LocalSummaryRow>(
+        `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
+          elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
+          metric_version_json, updated_at FROM hike_summaries WHERE hike_id = ?`,
+        session.hikeId
+      );
+      if (!summary) throw new Error(`Missing local summary for hike ${session.hikeId}.`);
+      const { metric_version_json: serializedMetricVersion, ...summaryFields } = summary;
+      const metricVersionPayload = serializedMetricVersion
+        ? JSON.parse(serializedMetricVersion) as Record<string, unknown>
+        : null;
+      await transaction.runAsync(
+        `INSERT INTO sync_outbox (
+          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+        ) VALUES (?, ?, 'summary', ?, 'update', ?, ?, ?)`,
+        `${session.hikeId}:summary:final`,
+        session.hikeId,
+        session.hikeId,
+        JSON.stringify({ hike_id: session.hikeId, ...summaryFields, metric_version: metricVersionPayload }),
+        input.recordedAt,
+        input.recordedAt
+      );
+      await transaction.runAsync(
+        `INSERT INTO sync_outbox (
+          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+        ) VALUES (?, ?, 'hike', ?, 'update', ?, ?, ?)`,
+        `${session.hikeId}:hike:complete`,
+        session.hikeId,
+        session.hikeId,
+        JSON.stringify({
+          client_hike_id: session.hikeId,
+          lifecycle: "completed_local",
+          finished_at: input.occurredAt,
+        }),
+        input.recordedAt,
+        input.recordedAt
+      );
+      const removedSession = await transaction.runAsync(
+        "DELETE FROM local_database_metadata WHERE key = ?",
+        ACTIVE_RECORDING_SESSION_KEY
+      );
+      if (removedSession.changes !== 1) throw new MissingActiveRecordingSessionError();
+      hikeId = session.hikeId;
+    });
+    if (!hikeId) throw new RecordingOperationMismatchError(input.operationId);
+    return hikeId;
+  }
 
   async createHike(hike: LocalHikeInsert): Promise<void> {
     await this.database.runAsync(
@@ -423,6 +807,9 @@ export class RecordingRepository {
             speedMps: lastAcceptedPoint.speed_m_s,
           }
         : undefined,
+      metricProcessorVersion: matchingSession?.metricProcessorVersion,
+      metricAccumulator: matchingSession?.metricAccumulator,
+      pendingOperation: matchingSession?.pendingOperation,
     };
     await this.activateRecordingSession(session, snapshot.hike.updated_at);
     return { ...snapshot, session };
@@ -464,10 +851,6 @@ export class RecordingRepository {
     );
   }
 
-  async clearActiveRecordingSession(): Promise<void> {
-    await this.database.runAsync("DELETE FROM local_database_metadata WHERE key = ?", ACTIVE_RECORDING_SESSION_KEY);
-  }
-
   /** Writes a callback batch, its outbox records, and sequence checkpoint atomically. */
   async persistActiveLocationBatch(points: readonly ObservedPointInput[]): Promise<PersistedObservedPoint[]> {
     if (points.length === 0) return [];
@@ -503,64 +886,9 @@ export class RecordingRepository {
           processingVersion: validation.processingVersion,
         };
         metricAccumulator = accumulateMetricPoint(metricAccumulator, toMetricPointFromPersisted(saved));
-        await transaction.runAsync(
-          `INSERT INTO observed_points (
-            hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
-            horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason,
-            processing_version, metadata_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          saved.hikeId,
-          saved.deviceSessionId,
-          saved.sequence,
-          saved.segmentId,
-          saved.latitude,
-          saved.longitude,
-          saved.altitudeM,
-          saved.observedAt,
-          saved.receivedAt,
-          saved.horizontalAccuracyM,
-          saved.verticalAccuracyM,
-          saved.speedMps,
-          saved.headingDegrees,
-          saved.accepted ? 1 : 0,
-          saved.rejectionReason,
-          saved.processingVersion,
-          JSON.stringify({
-            provider_timestamp_raw: saved.providerTimestampRaw ?? null,
-            normalization_error: saved.normalizationError ?? null,
-          })
-        );
-        await transaction.runAsync(
-          `INSERT INTO sync_outbox (
-            id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-          ) VALUES (?, ?, 'point', ?, 'create', ?, ?, ?)`,
-          `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
-          saved.hikeId,
-          createLocalPointId(saved.hikeId, saved.deviceSessionId, saved.sequence),
-          JSON.stringify(saved),
-          saved.receivedAt,
-          saved.receivedAt
-        );
+        await insertObservedPointAndOutbox(transaction, saved);
         persisted.push(saved);
-        if (
-          !point.normalizationError
-          && (!session.lastObservedAt || Date.parse(point.observedAt) > Date.parse(session.lastObservedAt))
-        ) {
-          session.lastObservedAt = point.observedAt;
-          session.lastObservedPoint = {
-            latitude: point.latitude,
-            longitude: point.longitude,
-            observedAt: point.observedAt,
-          };
-        }
-        if (saved.accepted) {
-          session.lastAcceptedPoint = {
-            latitude: point.latitude,
-            longitude: point.longitude,
-            observedAt: point.observedAt,
-            speedMps: point.speedMps,
-          };
-        }
+        updateSessionObservationState(session, saved);
       }
 
       const last = persisted.at(-1);
@@ -628,121 +956,134 @@ export class RecordingRepository {
       && event.nextSegmentId.length > 0;
     if (!isPause && !isResume) throw new InvalidPauseResumeTransitionError();
 
-    const result = await this.recordSegmentTransition(event, event.lifecycleFrom);
+    const result = await this.recordSegmentTransition(event, event.lifecycleFrom, true);
     if (result === "missing_session") throw new MissingActiveRecordingSessionError();
     return result;
   }
 
   /** Records a non-pause lifecycle boundary and its audit facts atomically. */
   async recordActiveSegmentTransition(event: SegmentTransitionInput): Promise<boolean> {
-    return (await this.recordSegmentTransition(event)) !== "missing_session";
+    const expectedLifecycle = event.eventType === "recording_started"
+      ? undefined
+      : (event.lifecycleFrom ?? undefined);
+    return (await this.recordSegmentTransition(event, expectedLifecycle, true)) !== "missing_session";
   }
 
   private async recordSegmentTransition(
     event: SegmentTransitionInput,
-    expectedLifecycle?: HikeLifecycle
+    expectedLifecycle?: HikeLifecycle,
+    rejectPendingOperation = false
   ): Promise<PauseResumeTransitionResult | "missing_session"> {
     let result: PauseResumeTransitionResult | "missing_session" = "missing_session";
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const session = await this.getActiveSession(transaction);
       if (!session) return;
-
-      const segmentId = event.nextSegmentId ?? session.segmentId;
-      if (expectedLifecycle) {
-        const current = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-          "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
-          session.hikeId
-        );
-        if (!current) throw new MissingActiveHikeError(session.hikeId);
-        if (current.lifecycle === event.lifecycleTo) {
-          result = "already_applied";
-          return;
-        }
-        if (current.lifecycle !== expectedLifecycle) {
-          throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
-        }
-        const update = await transaction.runAsync(
-          `UPDATE hikes
-           SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
-           WHERE client_hike_id = ? AND lifecycle = ?`,
-          event.lifecycleTo,
-          event.lifecycleTo,
-          event.occurredAt,
-          event.recordedAt,
-          session.hikeId,
-          expectedLifecycle
-        );
-        if (update.changes !== 1) {
-          throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
-        }
-      } else {
-        await transaction.runAsync(
-          `UPDATE hikes
-           SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
-           WHERE client_hike_id = ?`,
-          event.lifecycleTo,
-          event.lifecycleTo,
-          event.occurredAt,
-          event.recordedAt,
-          session.hikeId
-        );
+      if (rejectPendingOperation && session.pendingOperation) {
+        throw new ActiveRecordingOperationConflictError();
       }
-      await transaction.runAsync(
-        `INSERT INTO segment_events (
-          id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        event.id,
-        session.hikeId,
-        segmentId,
-        event.eventType,
-        event.lifecycleFrom,
+      result = await this.applySegmentTransition(transaction, session, event, expectedLifecycle);
+    });
+    return result;
+  }
+
+  private async applySegmentTransition(
+    transaction: RecordingTransaction,
+    session: ActiveRecordingSession,
+    event: SegmentTransitionInput,
+    expectedLifecycle?: HikeLifecycle
+  ): Promise<PauseResumeTransitionResult> {
+    const segmentId = event.nextSegmentId ?? session.segmentId;
+    if (expectedLifecycle) {
+      const current = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
+        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        session.hikeId
+      );
+      if (!current) throw new MissingActiveHikeError(session.hikeId);
+      if (current.lifecycle === event.lifecycleTo) return "already_applied";
+      if (current.lifecycle !== expectedLifecycle) {
+        throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
+      }
+      const update = await transaction.runAsync(
+        `UPDATE hikes
+         SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
+         WHERE client_hike_id = ? AND lifecycle = ?`,
+        event.lifecycleTo,
         event.lifecycleTo,
         event.occurredAt,
         event.recordedAt,
-        JSON.stringify(event.metadata ?? {})
-      );
-      await transaction.runAsync(
-        `INSERT INTO sync_outbox (
-          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-        ) VALUES (?, ?, 'segment_event', ?, 'create', ?, ?, ?)`,
-        `${session.hikeId}:segment-event:${event.id}`,
         session.hikeId,
-        event.id,
-        JSON.stringify({ ...event, hikeId: session.hikeId, segmentId }),
-        event.recordedAt,
-        event.recordedAt
+        expectedLifecycle
       );
-      const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
-        "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
-        session.hikeId
-      );
-      const duration = calculateDurationMetrics(
-        eventRows.map((row) => ({ eventType: row.event_type, occurredAt: row.occurred_at })),
-        event.occurredAt
-      );
-      await transaction.runAsync(
-        `UPDATE hike_summaries
-         SET elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?, updated_at = ?
-         WHERE hike_id = ?`,
-        duration.elapsedTimeS,
-        duration.movingTimeS,
-        duration.pausedTimeS,
-        event.recordedAt,
-        session.hikeId
-      );
-
-      if (event.nextSegmentId) {
-        session.segmentId = event.nextSegmentId;
-        await transaction.runAsync(
-          "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
-          JSON.stringify(session),
-          event.recordedAt,
-          ACTIVE_RECORDING_SESSION_KEY
-        );
+      if (update.changes !== 1) {
+        throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
       }
-      result = "applied";
-    });
-    return result;
+    } else {
+      await transaction.runAsync(
+        `UPDATE hikes
+         SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
+         WHERE client_hike_id = ?`,
+        event.lifecycleTo,
+        event.lifecycleTo,
+        event.occurredAt,
+        event.recordedAt,
+        session.hikeId
+      );
+    }
+    await transaction.runAsync(
+      `INSERT INTO segment_events (
+        id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      event.id,
+      session.hikeId,
+      segmentId,
+      event.eventType,
+      event.lifecycleFrom,
+      event.lifecycleTo,
+      event.occurredAt,
+      event.recordedAt,
+      JSON.stringify(event.metadata ?? {})
+    );
+    await transaction.runAsync(
+      `INSERT INTO sync_outbox (
+        id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+      ) VALUES (?, ?, 'segment_event', ?, 'create', ?, ?, ?)`,
+      `${session.hikeId}:segment-event:${event.id}`,
+      session.hikeId,
+      event.id,
+      JSON.stringify({ ...event, hikeId: session.hikeId, segmentId }),
+      event.recordedAt,
+      event.recordedAt
+    );
+    const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
+      "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+      session.hikeId
+    );
+    const duration = calculateDurationMetrics(
+      eventRows.map((row) => ({ eventType: row.event_type, occurredAt: row.occurred_at })),
+      event.occurredAt
+    );
+    await transaction.runAsync(
+      `UPDATE hike_summaries
+       SET elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?, updated_at = ?
+       WHERE hike_id = ?`,
+      duration.elapsedTimeS,
+      duration.movingTimeS,
+      duration.pausedTimeS,
+      event.recordedAt,
+      session.hikeId
+    );
+
+    if (event.nextSegmentId) {
+      session.segmentId = event.nextSegmentId;
+      await writeActiveSession(transaction, session, event.recordedAt);
+    }
+    return "applied";
+  }
+
+  private async requireActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession> {
+    const session = await this.getActiveSession(transaction);
+    if (!session) throw new MissingActiveRecordingSessionError();
+    return session;
   }
 
   private async getActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession | null> {
@@ -780,6 +1121,123 @@ export class RecordingRepository {
     await transaction.runAsync("DELETE FROM hikes WHERE client_hike_id = ?", hikeId);
     return true;
   }
+}
+
+async function insertObservedPointAndOutbox(
+  transaction: Pick<RecordingTransaction, "runAsync">,
+  saved: PersistedObservedPoint
+): Promise<void> {
+  await transaction.runAsync(
+    `INSERT INTO observed_points (
+      hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
+      horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason,
+      processing_version, metadata_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    saved.hikeId,
+    saved.deviceSessionId,
+    saved.sequence,
+    saved.segmentId,
+    saved.latitude,
+    saved.longitude,
+    saved.altitudeM,
+    saved.observedAt,
+    saved.receivedAt,
+    saved.horizontalAccuracyM,
+    saved.verticalAccuracyM,
+    saved.speedMps,
+    saved.headingDegrees,
+    saved.accepted ? 1 : 0,
+    saved.rejectionReason,
+    saved.processingVersion,
+    JSON.stringify({
+      provider_timestamp_raw: saved.providerTimestampRaw ?? null,
+      normalization_error: saved.normalizationError ?? null,
+    })
+  );
+  await transaction.runAsync(
+    `INSERT INTO sync_outbox (
+      id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
+    ) VALUES (?, ?, 'point', ?, 'create', ?, ?, ?)`,
+    `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
+    saved.hikeId,
+    createLocalPointId(saved.hikeId, saved.deviceSessionId, saved.sequence),
+    JSON.stringify(saved),
+    saved.receivedAt,
+    saved.receivedAt
+  );
+}
+
+function updateSessionObservationState(
+  session: ActiveRecordingSession,
+  saved: PersistedObservedPoint
+): void {
+  if (
+    !saved.normalizationError
+    && (!session.lastObservedAt || Date.parse(saved.observedAt) > Date.parse(session.lastObservedAt))
+  ) {
+    session.lastObservedAt = saved.observedAt;
+    session.lastObservedPoint = {
+      latitude: saved.latitude,
+      longitude: saved.longitude,
+      observedAt: saved.observedAt,
+    };
+  }
+  if (saved.accepted) {
+    session.lastAcceptedPoint = {
+      latitude: saved.latitude,
+      longitude: saved.longitude,
+      observedAt: saved.observedAt,
+      speedMps: saved.speedMps,
+    };
+  }
+}
+
+async function writeActiveSession(
+  transaction: Pick<RecordingTransaction, "runAsync">,
+  session: ActiveRecordingSession,
+  updatedAt: string
+): Promise<void> {
+  const update = await transaction.runAsync(
+    "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
+    JSON.stringify(session),
+    updatedAt,
+    ACTIVE_RECORDING_SESSION_KEY
+  );
+  if (update.changes !== 1) throw new MissingActiveRecordingSessionError();
+}
+
+function requirePendingStart(
+  session: ActiveRecordingSession,
+  operationId: string,
+  hikeId: string
+): Extract<PendingRecordingOperation, { type: "start" }> {
+  const pending = session.pendingOperation;
+  if (session.hikeId !== hikeId || pending?.type !== "start" || pending.id !== operationId) {
+    throw new RecordingOperationMismatchError(operationId);
+  }
+  return pending;
+}
+
+function requirePendingFinish(
+  session: ActiveRecordingSession,
+  intent: RecordingFinishIntent
+): Extract<PendingRecordingOperation, { type: "finish" }> {
+  const pending = session.pendingOperation;
+  if (
+    session.hikeId !== intent.hikeId
+    || pending?.type !== "finish"
+    || pending.id !== intent.operationId
+    || pending.priorLifecycle !== intent.priorLifecycle
+  ) {
+    throw new RecordingOperationMismatchError(intent.operationId);
+  }
+  return pending;
+}
+
+function isFinishableLifecycle(
+  lifecycle: HikeLifecycle
+): lifecycle is RecordingFinishIntent["priorLifecycle"] {
+  return lifecycle === "recording" || lifecycle === "paused" || lifecycle === "interrupted";
 }
 
 function validationForDeliveredPoint(

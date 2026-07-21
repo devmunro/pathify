@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useHike } from "../context/HikeContext";
 import { useRouter } from "expo-router";
+import { finishAndOpenSummary } from "../utils/recording/finishNavigation";
 
 /**
  * Hook for managing the hike recording process.
@@ -33,7 +34,9 @@ export function useHikeRecording() {
   /** Starts a recording through the platform adapter owned by HikeContext. */
   const startRecording = async () => {
     setError(null);
-    await contextStart();
+    const started = await contextStart();
+    if (!started) setError("Recording could not be started safely. Check GPS and storage status.");
+    return started;
   };
 
   /**
@@ -41,16 +44,18 @@ export function useHikeRecording() {
    * @param totalElevationGain The calculated total elevation gain for the journey.
    */
   const handleFinish = async (_totalElevationGain: number) => {
-    // Context handles stopping location updates
-    await contextFinish();
-    
-    // Navigate to finish screen with data
-    router.push({
-      pathname: "/hike/finish",
-      params: {
-        hikeId: recordingHike?.client_hike_id ?? "",
-      }
+    setError(null);
+    const completed = await finishAndOpenSummary(contextFinish, (hikeId) => {
+      router.push({
+        pathname: "/hike/finish",
+        params: { hikeId },
+      });
     });
+    if (!completed) {
+      setError("The hike is not finished yet. Pathify kept the durable recording state so you can retry.");
+      return false;
+    }
+    return true;
   };
 
   return {

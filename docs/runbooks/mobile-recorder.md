@@ -49,3 +49,14 @@ Pause/resume is a compensated boundary between Expo's location task and SQLite; 
 - a failed SQLite transition restores and verifies the prior native task state;
 - a stale or repeated command never appends a second event or changes the resumed segment;
 - a projection refresh failure after commit must not compensate a transition that is already durable.
+
+## Start and finish boundary
+
+ADR-022 defines the compensating lifecycle saga. Operationally:
+
+- `preparing` plus the seed point and pending-start operation must commit before the native task starts;
+- `recording` is published only after `isBackgroundUpdatesRunning()` confirms startup and the start event commits;
+- finish intent commits before native shutdown;
+- `completed_local`, the terminal event, final provisional metric checkpoint/outbox facts, and active-session removal commit together;
+- the finish UI receives only the local hike ID returned by successful finalisation;
+- a primary failure and failed compensation leave the pending operation intact for PATH-023 recovery and must never be reported as success.
