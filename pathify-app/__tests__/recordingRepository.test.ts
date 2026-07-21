@@ -179,12 +179,36 @@ describe("PATH-014 recorder schema", () => {
 
     expect(saved.map(({ accepted, rejectionReason }) => [accepted, rejectionReason])).toEqual([
       [true, null],
-      [false, "duplicate_timestamp"],
+      [false, "duplicate_observation"],
       [false, "speed_spike"],
     ]);
     const pointWrites = database.statements.filter(({ sql }) => sql.includes("INSERT INTO observed_points"));
     expect(pointWrites).toHaveLength(3);
-    expect(pointWrites[1].params).toEqual(expect.arrayContaining([0, "duplicate_timestamp", "gps-filter-v1"]));
+    expect(pointWrites[1].params).toEqual(expect.arrayContaining([0, "duplicate_observation", "gps-filter-v2"]));
+  });
+
+  it("starts a deterministic new segment after a long observation gap", async () => {
+    const database = new FakeRecordingDatabase();
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    const saved = await repository.persistActiveLocationBatch([
+      { latitude: 54, longitude: -2, altitudeM: 100, observedAt: "2026-07-12T09:00:00.000Z", receivedAt: "2026-07-12T09:00:00.100Z", horizontalAccuracyM: 4, verticalAccuracyM: 8, speedMps: 1, headingDegrees: 90 },
+      { latitude: 54.01, longitude: -2, altitudeM: 105, observedAt: "2026-07-12T09:06:00.000Z", receivedAt: "2026-07-12T09:06:00.100Z", horizontalAccuracyM: 4, verticalAccuracyM: 8, speedMps: 1, headingDegrees: 90 },
+    ]);
+
+    expect(saved.map(({ accepted, segmentId }) => [accepted, segmentId])).toEqual([
+      [true, "segment-1"],
+      [true, "session-1:gap:1"],
+    ]);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({
+      segmentId: "session-1:gap:1",
+      nextSequence: 2,
+      lastObservedAt: "2026-07-12T09:06:00.000Z",
+    });
   });
 
   it("retains malformed timestamps and late paused callbacks as rejected evidence", async () => {
@@ -374,6 +398,35 @@ describe("PATH-014 recorder schema", () => {
     expect(recovery?.hike.client_hike_id).toBe("hike-recover");
     expect(recovery?.session).toMatchObject({ deviceSessionId: "session-recovered", segmentId: "segment-recovered", nextSequence: 8 });
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ hikeId: "hike-recover", nextSequence: 8 });
+  });
+
+  it("rebuilds the observation high-water mark from time rather than last arrival sequence", async () => {
+    const database = new FakeRecordingDatabase();
+    database.hikeRow = {
+      client_hike_id: "hike-order", server_hike_id: null, owner_id: null, route_id: null, lifecycle: "recording",
+      title: "Ordered recovery", notes: null, started_at: "2026-07-12T09:00:00.000Z", finished_at: null,
+      latest_sequence: 1, created_at: "2026-07-12T09:00:00.000Z", updated_at: "2026-07-12T09:10:01.000Z",
+    };
+    database.pointRows = [
+      { id: 1, hike_id: "hike-order", device_session_id: "session-order", sequence: 0, segment_id: "segment-order", latitude: 54, longitude: -2, altitude_m: 100, observed_at: "2026-07-12T09:10:00.000Z", received_at: "2026-07-12T09:10:00.100Z", horizontal_accuracy_m: 4, vertical_accuracy_m: 8, speed_m_s: 1, heading_degrees: 90, accepted: 1, rejection_reason: null, processing_version: "gps-filter-v2" },
+      { id: 2, hike_id: "hike-order", device_session_id: "session-order", sequence: 1, segment_id: "segment-order", latitude: 53, longitude: -2, altitude_m: 100, observed_at: "2026-07-12T09:05:00.000Z", received_at: "2026-07-12T09:10:01.000Z", horizontal_accuracy_m: 4, vertical_accuracy_m: 8, speed_m_s: 1, heading_degrees: 90, accepted: 0, rejection_reason: "non_monotonic_timestamp", processing_version: "gps-filter-v2" },
+    ];
+    database.eventRows = [{ event_type: "recording_started", occurred_at: "2026-07-12T09:00:00.000Z" }];
+    database.session = JSON.stringify({
+      hikeId: "hike-order",
+      deviceSessionId: "session-order",
+      segmentId: "segment-order",
+      nextSequence: 2,
+      lastObservedAt: "2026-07-12T09:05:00.000Z",
+    });
+
+    const recovery = await new RecordingRepository(database).recoverActiveRecording();
+
+    expect(recovery?.session).toMatchObject({
+      nextSequence: 2,
+      lastObservedAt: "2026-07-12T09:10:00.000Z",
+      lastObservedPoint: { latitude: 54, longitude: -2, observedAt: "2026-07-12T09:10:00.000Z" },
+    });
   });
 
   it("prunes stale draft children transactionally while preserving any active session", async () => {

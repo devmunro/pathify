@@ -73,7 +73,9 @@ export type ActiveRecordingSession = {
   segmentId: string;
   nextSequence: number;
   lastObservedAt?: string;
-  lastAcceptedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">;
+  lastObservedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">;
+  lastAcceptedPoint?: Pick<ObservedPointInput, "latitude" | "longitude" | "observedAt">
+    & { speedMps?: number | null };
 };
 
 export type ObservedPointInput = {
@@ -317,20 +319,38 @@ export class RecordingRepository {
     if (!snapshot) return null;
 
     const currentSession = await this.getActiveSession(this.database);
-    if (currentSession?.hikeId === active.client_hike_id) {
-      return { ...snapshot, session: currentSession };
-    }
-
     const lastPoint = snapshot.points.at(-1);
     const lastAcceptedPoint = snapshot.points.filter((point) => point.accepted === true).at(-1);
+    const lastObservedPoint = snapshot.points
+      .filter((point) => !["invalid_timestamp", "implausible_timestamp"].includes(point.rejection_reason ?? ""))
+      .filter((point) => Number.isFinite(Date.parse(point.observed_at)))
+      .sort((left, right) => Date.parse(left.observed_at) - Date.parse(right.observed_at))
+      .at(-1);
+    const matchingSession = currentSession?.hikeId === active.client_hike_id ? currentSession : null;
     const session: ActiveRecordingSession = {
       hikeId: active.client_hike_id,
-      deviceSessionId: lastPoint?.device_session_id ?? `recovered-${active.client_hike_id}`,
-      segmentId: lastPoint?.segment_id ?? `recovered-${active.client_hike_id}`,
-      nextSequence: (lastPoint?.sequence ?? -1) + 1,
-      lastObservedAt: lastPoint?.observed_at,
+      deviceSessionId: matchingSession?.deviceSessionId
+        ?? lastPoint?.device_session_id
+        ?? `recovered-${active.client_hike_id}`,
+      segmentId: matchingSession?.segmentId
+        ?? lastPoint?.segment_id
+        ?? `recovered-${active.client_hike_id}`,
+      nextSequence: Math.max(matchingSession?.nextSequence ?? 0, (lastPoint?.sequence ?? -1) + 1),
+      lastObservedAt: lastObservedPoint?.observed_at,
+      lastObservedPoint: lastObservedPoint
+        ? {
+            latitude: lastObservedPoint.lat,
+            longitude: lastObservedPoint.lng,
+            observedAt: lastObservedPoint.observed_at,
+          }
+        : undefined,
       lastAcceptedPoint: lastAcceptedPoint
-        ? { latitude: lastAcceptedPoint.lat, longitude: lastAcceptedPoint.lng, observedAt: lastAcceptedPoint.observed_at }
+        ? {
+            latitude: lastAcceptedPoint.lat,
+            longitude: lastAcceptedPoint.lng,
+            observedAt: lastAcceptedPoint.observed_at,
+            speedMps: lastAcceptedPoint.speed_m_s,
+          }
         : undefined,
     };
     await this.activateRecordingSession(session, snapshot.hike.updated_at);
@@ -394,6 +414,9 @@ export class RecordingRepository {
       for (const point of points) {
         const sequence = session.nextSequence++;
         const validation = validationForDeliveredPoint(point, session, hike.lifecycle);
+        if (validation.startsNewSegment) {
+          session.segmentId = `${session.deviceSessionId}:gap:${sequence}`;
+        }
         const saved: PersistedObservedPoint = {
           ...point,
           hikeId: session.hikeId,
@@ -448,12 +471,18 @@ export class RecordingRepository {
           && (!session.lastObservedAt || Date.parse(point.observedAt) > Date.parse(session.lastObservedAt))
         ) {
           session.lastObservedAt = point.observedAt;
+          session.lastObservedPoint = {
+            latitude: point.latitude,
+            longitude: point.longitude,
+            observedAt: point.observedAt,
+          };
         }
         if (saved.accepted) {
           session.lastAcceptedPoint = {
             latitude: point.latitude,
             longitude: point.longitude,
             observedAt: point.observedAt,
+            speedMps: point.speedMps,
           };
         }
       }

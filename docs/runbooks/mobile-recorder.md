@@ -13,4 +13,18 @@ Use a development build rather than Expo Go on iOS. The `expo-location` config e
 3. Unlock the device and verify that the native foreground-service notification remains on Android and that recording can be paused, resumed, and finished.
 4. Repeat on a physical iOS device; confirm the background indicator appears when enabled by the OS.
 
-The adapter registers the TaskManager task at bundle scope so Expo can invoke it without a mounted React tree. Durable transactional point writes are intentionally owned by PATH-017 and must be completed before claiming production-grade background-recording durability.
+The adapter registers the TaskManager task at bundle scope so Expo can invoke it without a mounted React tree. PATH-017 writes each delivered callback batch, its point outbox rows, and its sequence checkpoint in one exclusive SQLite transaction.
+
+## GPS validation policy (gps-filter-v2)
+
+Every delivered observation is retained. Validation controls only whether a point contributes to the displayed route and provisional metrics.
+
+- latitude/longitude and nullable sensor values must be finite and within the canonical v1 ranges;
+- horizontal uncertainty above 100 metres is retained as `poor_horizontal_accuracy` and excluded;
+- provider observation time may arrive up to 24 hours late and up to two minutes ahead of the device receipt clock;
+- an exact timestamp-and-coordinate repeat is `duplicate_observation`; other equal or older timestamps are `non_monotonic_timestamp`;
+- reported or inferred speed above 30 km/h is excluded, as is reported acceleration above 4 m/s²;
+- a gap longer than five minutes starts a new deterministic segment, so distance and elevation never bridge the gap;
+- callbacks received outside the durable `recording` lifecycle are retained as `inactive_lifecycle`.
+
+Threshold changes require a new processing version and new golden fixtures. Never reinterpret historical rows silently.
