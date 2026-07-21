@@ -1,6 +1,7 @@
 import { LOCAL_DATABASE_MIGRATIONS } from "@/utils/database/schema";
 import {
   createLocalPointId,
+  LifecycleTransitionConflictError,
   MissingActiveRecordingSessionError,
   RecordingRepository,
   type RecordingDatabase,
@@ -24,6 +25,12 @@ class FakeRecordingDatabase implements RecordingDatabase {
 
   async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
     this.statements.push({ sql, params });
+    if (sql.includes("UPDATE hikes") && sql.includes("AND lifecycle = ?")) {
+      const expected = params.at(-1);
+      if (this.lifecycleRow?.lifecycle !== expected) return { ...result, changes: 0 };
+      this.lifecycleRow = { ...this.lifecycleRow, lifecycle: params[0] };
+      if (this.hikeRow) this.hikeRow = { ...this.hikeRow, lifecycle: params[0] };
+    }
     if (sql.includes("INSERT INTO sync_outbox")) this.outboxCount += 1;
     if (sql.includes("local_database_metadata") && sql.includes("INSERT")) this.session = String(params[1]);
     if (sql.includes("UPDATE local_database_metadata")) this.session = String(params[0]);
@@ -75,6 +82,32 @@ class RollbackRecordingDatabase extends FakeRecordingDatabase {
       this.statements.length = statementCount;
       this.outboxCount = outboxCount;
       this.session = session;
+      throw error;
+    }
+  }
+}
+
+class TransitionRollbackDatabase extends FakeRecordingDatabase {
+  override async runAsync(sql: string, ...params: unknown[]): Promise<SqlResult> {
+    if (sql.includes("INSERT INTO segment_events")) throw new Error("simulated transition failure");
+    return super.runAsync(sql, ...params);
+  }
+
+  override async withExclusiveTransactionAsync(
+    task: (transaction: RecordingTransaction) => Promise<void>
+  ): Promise<void> {
+    const statementCount = this.statements.length;
+    const outboxCount = this.outboxCount;
+    const session = this.session;
+    const lifecycleRow = this.lifecycleRow ? { ...this.lifecycleRow } : null;
+    this.transactionCount += 1;
+    try {
+      await task(this);
+    } catch (error) {
+      this.statements.length = statementCount;
+      this.outboxCount = outboxCount;
+      this.session = session;
+      this.lifecycleRow = lifecycleRow;
       throw error;
     }
   }
@@ -343,6 +376,7 @@ describe("PATH-014 recorder schema", () => {
 
   it("persists a pause/resume timing boundary and assigns the resumed segment atomically", async () => {
     const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "paused" };
     const repository = new RecordingRepository(database);
     await repository.activateRecordingSession(
       { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
@@ -350,7 +384,7 @@ describe("PATH-014 recorder schema", () => {
     );
 
     await expect(
-      repository.recordActiveSegmentTransition({
+      repository.recordPauseResumeTransition({
         id: "event-resume-1",
         eventType: "resumed",
         lifecycleFrom: "paused",
@@ -359,12 +393,84 @@ describe("PATH-014 recorder schema", () => {
         recordedAt: "2026-07-12T09:10:01.000Z",
         nextSegmentId: "segment-2",
       })
-    ).resolves.toBe(true);
+    ).resolves.toBe("applied");
 
     expect(database.statements.some(({ sql }) => sql.includes("INSERT INTO segment_events"))).toBe(true);
     expect(database.statements.some(({ sql }) => sql.includes("SET lifecycle"))).toBe(true);
     expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toHaveLength(1);
     expect(JSON.parse(database.session ?? "{}")).toMatchObject({ segmentId: "segment-2" });
+  });
+
+  it("compare-and-sets pause/resume lifecycle and treats a repeated command idempotently", async () => {
+    const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "paused" };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+    const transition = {
+      id: "event-resume-idempotent",
+      eventType: "resumed" as const,
+      lifecycleFrom: "paused" as const,
+      lifecycleTo: "recording" as const,
+      occurredAt: "2026-07-12T09:10:00.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+      nextSegmentId: "segment-2",
+    };
+
+    await expect(repository.recordPauseResumeTransition(transition)).resolves.toBe("applied");
+    await expect(repository.recordPauseResumeTransition(transition)).resolves.toBe("already_applied");
+
+    expect(database.statements.filter(({ sql }) => sql.includes("INSERT INTO segment_events"))).toHaveLength(1);
+    expect(database.statements.filter(({ sql }) => sql.includes("AND lifecycle = ?"))).toHaveLength(1);
+    expect(JSON.parse(database.session ?? "{}")).toMatchObject({ segmentId: "segment-2" });
+  });
+
+  it("rejects stale pause/resume commands without appending audit facts", async () => {
+    const database = new FakeRecordingDatabase();
+    database.lifecycleRow = { lifecycle: "interrupted" };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+
+    await expect(repository.recordPauseResumeTransition({
+      id: "event-stale-pause",
+      eventType: "paused",
+      lifecycleFrom: "recording",
+      lifecycleTo: "paused",
+      occurredAt: "2026-07-12T09:10:00.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+    })).rejects.toBeInstanceOf(LifecycleTransitionConflictError);
+
+    expect(database.statements.some(({ sql }) => sql.includes("INSERT INTO segment_events"))).toBe(false);
+    expect(database.statements.some(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toBe(false);
+  });
+
+  it("rolls back the lifecycle compare-and-set when a transition fact cannot persist", async () => {
+    const database = new TransitionRollbackDatabase();
+    database.lifecycleRow = { lifecycle: "recording" };
+    const repository = new RecordingRepository(database);
+    await repository.activateRecordingSession(
+      { hikeId: "hike-1", deviceSessionId: "session-1", segmentId: "segment-1", nextSequence: 0 },
+      "2026-07-12T09:00:00.000Z"
+    );
+    const sessionBefore = database.session;
+
+    await expect(repository.recordPauseResumeTransition({
+      id: "event-pause-rollback",
+      eventType: "paused",
+      lifecycleFrom: "recording",
+      lifecycleTo: "paused",
+      occurredAt: "2026-07-12T09:10:00.000Z",
+      recordedAt: "2026-07-12T09:10:01.000Z",
+    })).rejects.toThrow("simulated transition failure");
+
+    expect(database.lifecycleRow).toEqual({ lifecycle: "recording" });
+    expect(database.session).toBe(sessionBefore);
+    expect(database.statements.some(({ sql }) => sql.includes("INSERT INTO sync_outbox"))).toBe(false);
   });
 
   it("projects local rows as canonical v1 hike and point DTOs for the UI", async () => {

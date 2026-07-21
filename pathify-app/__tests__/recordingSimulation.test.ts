@@ -45,6 +45,9 @@ class SimulatedRecordingDatabase implements RecordingDatabase {
     } else if (sql.includes("SET lifecycle")) {
       const [lifecycle, _completedLifecycle, occurredAt, updatedAt, hikeId] = params;
       const hike = this.hikes.get(String(hikeId));
+      if (sql.includes("AND lifecycle = ?") && hike?.lifecycle !== params.at(-1)) {
+        return { changes: 0, lastInsertRowId: this.points.length };
+      }
       if (hike) Object.assign(hike, { lifecycle, finished_at: lifecycle === "completed_local" ? occurredAt : hike.finished_at, updated_at: updatedAt });
     }
     return { changes: 1, lastInsertRowId: this.points.length };
@@ -94,5 +97,57 @@ describe("mock GPS recording simulation", () => {
     expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(222.39, 1);
     expect(snapshot?.hike.metrics.elevation_gain_m).toBe(8);
     expect(snapshot?.hike.metrics).toMatchObject({ elapsed_time_s: 120, moving_time_s: 120, point_count: 3 });
+  });
+
+  it("persists a pause boundary, rejects late movement, and resumes in a non-bridging segment", async () => {
+    const repository = new RecordingRepository(new SimulatedRecordingDatabase());
+    const startedAt = "2026-07-12T09:00:00.000Z";
+    await repository.createHike({ clientHikeId: "pause-hike", lifecycle: "recording", startedAt, createdAt: startedAt });
+    await repository.activateRecordingSession({ hikeId: "pause-hike", deviceSessionId: "pause-session", segmentId: "segment-1", nextSequence: 0 }, startedAt);
+    await repository.recordActiveSegmentTransition({
+      id: "pause-start", eventType: "recording_started", lifecycleFrom: "preparing", lifecycleTo: "recording", occurredAt: startedAt, recordedAt: startedAt,
+    });
+    const point = (longitude: number, altitudeM: number, minute: number) => ({
+      latitude: 0,
+      longitude,
+      altitudeM,
+      observedAt: `2026-07-12T09:${String(minute).padStart(2, "0")}:00.000Z`,
+      receivedAt: `2026-07-12T09:${String(minute).padStart(2, "0")}:00.100Z`,
+      horizontalAccuracyM: 3,
+      verticalAccuracyM: 5,
+      speedMps: 1.9,
+      headingDegrees: 90,
+    });
+
+    await repository.persistActiveLocationBatch([point(0, 100, 0), point(0.001, 104, 1)]);
+    await repository.recordPauseResumeTransition({
+      id: "pause-event", eventType: "paused", lifecycleFrom: "recording", lifecycleTo: "paused",
+      occurredAt: "2026-07-12T09:02:00.000Z", recordedAt: "2026-07-12T09:02:00.000Z",
+    });
+    const [late] = await repository.persistActiveLocationBatch([point(0.005, 150, 3)]);
+    await repository.recordPauseResumeTransition({
+      id: "resume-event", eventType: "resumed", lifecycleFrom: "paused", lifecycleTo: "recording",
+      occurredAt: "2026-07-12T09:05:00.000Z", recordedAt: "2026-07-12T09:05:00.000Z",
+      nextSegmentId: "segment-2",
+    });
+    await repository.persistActiveLocationBatch([point(0.01, 120, 6), point(0.011, 124, 7)]);
+    await repository.recordActiveSegmentTransition({
+      id: "pause-complete", eventType: "completed", lifecycleFrom: "recording", lifecycleTo: "completed_local",
+      occurredAt: "2026-07-12T09:10:00.000Z", recordedAt: "2026-07-12T09:10:00.000Z",
+    });
+
+    const snapshot = await repository.getHikeSnapshot("pause-hike");
+    expect(late).toMatchObject({ accepted: false, rejectionReason: "inactive_lifecycle" });
+    expect(snapshot?.hike.metrics.distance_m).toBeCloseTo(222.39, 1);
+    expect(snapshot?.hike.metrics).toMatchObject({
+      elapsed_time_s: 600,
+      paused_time_s: 180,
+      moving_time_s: 420,
+      elevation_gain_m: 8,
+      point_count: 4,
+    });
+    expect(snapshot?.points.filter((saved) => saved.accepted).map((saved) => saved.segment_id)).toEqual([
+      "segment-1", "segment-1", "segment-2", "segment-2",
+    ]);
   });
 });

@@ -38,3 +38,14 @@ Threshold changes require a new processing version and new golden fixtures. Neve
 - elevation gain/loss within 0.1 metres for deterministic altitude fixtures;
 - altitude whose vertical accuracy exceeds 50 metres does not affect elevation extrema or gain/loss;
 - segment, pause, gap, and interruption boundaries never contribute a bridging distance or altitude delta.
+
+## Pause and resume boundary
+
+Pause/resume is a compensated boundary between Expo's location task and SQLite; it is not a React boolean:
+
+- pause stops and verifies the native task, then compare-and-sets `recording` to `paused` with its event and outbox fact;
+- resume starts and verifies the native task while SQLite is still paused, then compare-and-sets to `recording` with a fresh segment;
+- callbacks delivered before the resume commit are retained as rejected `inactive_lifecycle` evidence;
+- a failed SQLite transition restores and verifies the prior native task state;
+- a stale or repeated command never appends a second event or changes the resumed segment;
+- a projection refresh failure after commit must not compensate a transition that is already durable.

@@ -120,6 +120,22 @@ export type SegmentTransitionInput = {
   metadata?: Record<string, unknown>;
 };
 
+export type PauseResumeTransitionInput =
+  | (SegmentTransitionInput & {
+      eventType: "paused";
+      lifecycleFrom: "recording";
+      lifecycleTo: "paused";
+      nextSegmentId?: never;
+    })
+  | (SegmentTransitionInput & {
+      eventType: "resumed";
+      lifecycleFrom: "paused" | "interrupted";
+      lifecycleTo: "recording";
+      nextSegmentId: string;
+    });
+
+export type PauseResumeTransitionResult = "applied" | "already_applied";
+
 type LocalHikeRow = {
   client_hike_id: string;
   server_hike_id: string | null;
@@ -195,6 +211,23 @@ export class MissingActiveHikeError extends Error {
   constructor(hikeId: string) {
     super(`The active recording session references missing hike ${hikeId}.`);
     this.name = "MissingActiveHikeError";
+  }
+}
+
+export class LifecycleTransitionConflictError extends Error {
+  constructor(
+    public readonly expected: HikeLifecycle,
+    public readonly actual: HikeLifecycle
+  ) {
+    super(`Expected active hike lifecycle ${expected}, but found ${actual}.`);
+    this.name = "LifecycleTransitionConflictError";
+  }
+}
+
+export class InvalidPauseResumeTransitionError extends Error {
+  constructor() {
+    super("Pause/resume transitions must use a canonical lifecycle pair and a fresh resume segment.");
+    this.name = "InvalidPauseResumeTransitionError";
   }
 }
 
@@ -578,14 +611,82 @@ export class RecordingRepository {
     return persisted;
   }
 
-  /** Records a timing boundary and lifecycle update in the same durable write. */
+  /**
+   * Compare-and-sets a pause/resume boundary. Repeated delivery is idempotent
+   * once the requested target lifecycle has already committed.
+   */
+  async recordPauseResumeTransition(
+    event: PauseResumeTransitionInput
+  ): Promise<PauseResumeTransitionResult> {
+    const isPause = event.eventType === "paused"
+      && event.lifecycleFrom === "recording"
+      && event.lifecycleTo === "paused"
+      && event.nextSegmentId === undefined;
+    const isResume = event.eventType === "resumed"
+      && (event.lifecycleFrom === "paused" || event.lifecycleFrom === "interrupted")
+      && event.lifecycleTo === "recording"
+      && event.nextSegmentId.length > 0;
+    if (!isPause && !isResume) throw new InvalidPauseResumeTransitionError();
+
+    const result = await this.recordSegmentTransition(event, event.lifecycleFrom);
+    if (result === "missing_session") throw new MissingActiveRecordingSessionError();
+    return result;
+  }
+
+  /** Records a non-pause lifecycle boundary and its audit facts atomically. */
   async recordActiveSegmentTransition(event: SegmentTransitionInput): Promise<boolean> {
-    let recorded = false;
+    return (await this.recordSegmentTransition(event)) !== "missing_session";
+  }
+
+  private async recordSegmentTransition(
+    event: SegmentTransitionInput,
+    expectedLifecycle?: HikeLifecycle
+  ): Promise<PauseResumeTransitionResult | "missing_session"> {
+    let result: PauseResumeTransitionResult | "missing_session" = "missing_session";
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const session = await this.getActiveSession(transaction);
       if (!session) return;
 
       const segmentId = event.nextSegmentId ?? session.segmentId;
+      if (expectedLifecycle) {
+        const current = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
+          "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+          session.hikeId
+        );
+        if (!current) throw new MissingActiveHikeError(session.hikeId);
+        if (current.lifecycle === event.lifecycleTo) {
+          result = "already_applied";
+          return;
+        }
+        if (current.lifecycle !== expectedLifecycle) {
+          throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
+        }
+        const update = await transaction.runAsync(
+          `UPDATE hikes
+           SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
+           WHERE client_hike_id = ? AND lifecycle = ?`,
+          event.lifecycleTo,
+          event.lifecycleTo,
+          event.occurredAt,
+          event.recordedAt,
+          session.hikeId,
+          expectedLifecycle
+        );
+        if (update.changes !== 1) {
+          throw new LifecycleTransitionConflictError(expectedLifecycle, current.lifecycle);
+        }
+      } else {
+        await transaction.runAsync(
+          `UPDATE hikes
+           SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
+           WHERE client_hike_id = ?`,
+          event.lifecycleTo,
+          event.lifecycleTo,
+          event.occurredAt,
+          event.recordedAt,
+          session.hikeId
+        );
+      }
       await transaction.runAsync(
         `INSERT INTO segment_events (
           id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
@@ -599,16 +700,6 @@ export class RecordingRepository {
         event.occurredAt,
         event.recordedAt,
         JSON.stringify(event.metadata ?? {})
-      );
-      await transaction.runAsync(
-        `UPDATE hikes
-         SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
-         WHERE client_hike_id = ?`,
-        event.lifecycleTo,
-        event.lifecycleTo,
-        event.occurredAt,
-        event.recordedAt,
-        session.hikeId
       );
       await transaction.runAsync(
         `INSERT INTO sync_outbox (
@@ -649,9 +740,9 @@ export class RecordingRepository {
           ACTIVE_RECORDING_SESSION_KEY
         );
       }
-      recorded = true;
+      result = "applied";
     });
-    return recorded;
+    return result;
   }
 
   private async getActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession | null> {

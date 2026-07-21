@@ -19,6 +19,11 @@ import {
 } from "../utils/database/recordingRepository";
 import { logger } from "../utils/logger";
 import { checkBackendReachability } from "../utils/reachability";
+import {
+  PauseResumeCoordinatorError,
+  pauseDurableRecording,
+  resumeDurableRecording,
+} from "../utils/recording/pauseResumeCoordinator";
 import { syncManager } from "../utils/syncManager";
 
 interface HikeContextType {
@@ -66,6 +71,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLocked, setIsLocked] = useState(false);
   const [projectionNow, setProjectionNow] = useState(Date.now());
   const activeHikeId = useRef<string | null>(null);
+  const pauseResumeInFlight = useRef(false);
 
   const updateOperationalState = useCallback((update: Partial<RecordingOperationalState>) => {
     setOperational((current) => updateOperationalRecordingState(
@@ -317,71 +323,87 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const pauseRecording = async () => {
-    if (recordingState.lifecycle !== "recording") return;
-    try {
-      await backgroundLocation.stopBackgroundUpdates();
-    } catch (error) {
-      logger.error("Failed to pause background location updates", error);
-      setOperational((current) => ({ ...current, gps: "unavailable" }));
-      return;
-    }
-
-    const at = new Date().toISOString();
+    if (recordingState.lifecycle !== "recording" || pauseResumeInFlight.current) return;
+    pauseResumeInFlight.current = true;
     try {
       const repository = await getRecordingRepository();
-      const recorded = await repository?.recordActiveSegmentTransition({
-        id: createLocalId("event"),
-        eventType: "paused",
-        lifecycleFrom: "recording",
-        lifecycleTo: "paused",
-        occurredAt: at,
-        recordedAt: at,
+      if (!repository) throw new Error("Durable recording is only available in the native app.");
+      await pauseDurableRecording({
+        location: backgroundLocation,
+        repository,
+        createId: (prefix) => createLocalId(prefix),
+        now: () => new Date().toISOString(),
       });
-      if (!recorded) throw new Error("No active durable recording session.");
-      await refreshCanonicalSnapshot();
-    } catch (error) {
-      logger.error("Failed to persist pause transition", error);
-      setOperational((current) => ({ ...current, storage: "write_failed" }));
-      return;
-    }
+      setRecordingSnapshot((current) => current
+        ? { ...current, hike: { ...current.hike, lifecycle: "paused" } }
+        : current);
+      setOperational((current) => ({ ...current, gps: "unknown" }));
 
-    setOperational((current) => ({ ...current, gps: "unknown" }));
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      try {
+        const refreshed = await refreshCanonicalSnapshot();
+        if (!refreshed) throw new Error("Committed pause snapshot was unavailable.");
+      } catch (refreshError) {
+        logger.error("Pause committed but its UI projection could not be refreshed", refreshError);
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+      }
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch (error) {
+      logger.error("Failed to pause recording", error);
+      setOperational((current) => ({
+        ...current,
+        gps: error instanceof PauseResumeCoordinatorError
+          && (error.stage === "native" || error.compensationFailed)
+          ? "unavailable"
+          : current.gps,
+        storage: !(error instanceof PauseResumeCoordinatorError) || error.stage === "durable"
+          ? "write_failed"
+          : current.storage,
+      }));
+    } finally {
+      pauseResumeInFlight.current = false;
+    }
   };
 
   const resumeRecording = async () => {
-    if (recordingState.lifecycle !== "paused") return;
-    try {
-      await backgroundLocation.startBackgroundUpdates();
-    } catch (error) {
-      logger.error("Failed to resume background location updates", error);
-      setOperational((current) => ({ ...current, gps: "unavailable" }));
-      return;
-    }
-
-    const at = new Date().toISOString();
+    if (recordingState.lifecycle !== "paused" || pauseResumeInFlight.current) return;
+    pauseResumeInFlight.current = true;
     try {
       const repository = await getRecordingRepository();
-      const recorded = await repository?.recordActiveSegmentTransition({
-        id: createLocalId("event"),
-        eventType: "resumed",
-        lifecycleFrom: "paused",
-        lifecycleTo: "recording",
-        occurredAt: at,
-        recordedAt: at,
-        nextSegmentId: createLocalId("segment"),
+      if (!repository) throw new Error("Durable recording is only available in the native app.");
+      await resumeDurableRecording({
+        location: backgroundLocation,
+        repository,
+        createId: (prefix) => createLocalId(prefix),
+        now: () => new Date().toISOString(),
       });
-      if (!recorded) throw new Error("No active durable recording session.");
-      await refreshCanonicalSnapshot();
-    } catch (error) {
-      logger.error("Failed to persist resume transition", error);
-      await backgroundLocation.stopBackgroundUpdates();
-      setOperational((current) => ({ ...current, storage: "write_failed" }));
-      return;
-    }
+      setRecordingSnapshot((current) => current
+        ? { ...current, hike: { ...current.hike, lifecycle: "recording" } }
+        : current);
+      setOperational((current) => ({ ...current, gps: "good" }));
 
-    setOperational((current) => ({ ...current, gps: "good" }));
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      try {
+        const refreshed = await refreshCanonicalSnapshot();
+        if (!refreshed) throw new Error("Committed resume snapshot was unavailable.");
+      } catch (refreshError) {
+        logger.error("Resume committed but its UI projection could not be refreshed", refreshError);
+        setOperational((current) => ({ ...current, storage: "write_failed" }));
+      }
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch (error) {
+      logger.error("Failed to resume recording", error);
+      setOperational((current) => ({
+        ...current,
+        gps: error instanceof PauseResumeCoordinatorError
+          && (error.stage === "native" || error.compensationFailed)
+          ? "unavailable"
+          : current.gps,
+        storage: !(error instanceof PauseResumeCoordinatorError) || error.stage === "durable"
+          ? "write_failed"
+          : current.storage,
+      }));
+    } finally {
+      pauseResumeInFlight.current = false;
+    }
   };
 
   const finishRecording = async () => {
