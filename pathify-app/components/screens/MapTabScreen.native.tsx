@@ -165,7 +165,6 @@ export default function MapScreen() {
   }, []);
 
   const centerOnUser = useCallback(async (): Promise<RecorderCenterResult> => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     lastCenteredCoordinateRef.current = null;
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -211,6 +210,11 @@ export default function MapScreen() {
       return "position_unavailable";
     }
   }, [isRecording, showToast, updateOperationalState]);
+
+  const handleCenterOnUserPress = useCallback(() => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void centerOnUser();
+  }, [centerOnUser]);
 
   useEffect(() => {
     liveShareSnapshotRef.current = {
@@ -292,14 +296,11 @@ export default function MapScreen() {
   useFocusEffect(
     useCallback(() => {
       void SystemUI.setBackgroundColorAsync(THEME.surface);
-      if (!params.latitude && !params.longitude) {
-        void centerOnUser();
-      }
 
       return () => {
         void SystemUI.setBackgroundColorAsync(THEME.surface);
       };
-    }, [centerOnUser, params.latitude, params.longitude])
+    }, [])
   );
 
   useEffect(() => {
@@ -602,7 +603,7 @@ export default function MapScreen() {
         setViewMode={setViewMode}
         mapStyle={mapStyle}
         setMapStyle={setMapStyle}
-        centerOnUser={centerOnUser}
+        centerOnUser={handleCenterOnUserPress}
         resetNorth={() => {
           if (cameraRef.current) {
             cameraRef.current.setCamera({ heading: 0, animationDuration: 500 });
