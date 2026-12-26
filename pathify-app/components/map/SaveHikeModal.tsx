@@ -1,3 +1,6 @@
+import * as Crypto from "expo-crypto";
+import { persistPlan } from "@/utils/localPlannedRoutes";
+import { buildPlannedRouteCreateBody } from "@/utils/plannedRouteProtocol";
 import React from "react";
 import { 
   View, 
@@ -14,6 +17,9 @@ import { THEME } from "../../constants/Theme";
 import { APP_LIMITS } from "@/constants/appLimits";
 import { syncManager } from "@/utils/syncManager";
 import type { HikeSummary } from "@/types/domain";
+import { useAuth } from "@/context/AuthContext";
+import { buildPlannedRoutePayload } from "@/utils/plannedRoutePayload";
+import type { RouteGeometryMode, RouteGeometrySource } from "@/utils/routeGeometry";
 
 interface SaveHikeModalProps {
   /** Whether the modal is visible */
@@ -34,12 +40,14 @@ interface SaveHikeModalProps {
   /** Whether a save operation is in progress */
   isSaving: boolean;
   setIsSaving: (val: boolean) => void;
-  /** Statistics for the planned route */
-  planningStats: { dist: number; time: string };
   /** Total elevation gain in meters */
   totalElevationGain: number;
   /** Coordinates of the planned route */
   plannedRoute: number[][];
+  /** User-selected anchors used to reject provider endpoint drift. */
+  planningWaypoints: number[][];
+  routeGeometryMode: RouteGeometryMode;
+  routeGeometrySource: RouteGeometrySource;
   /** Array of elevation samples */
   elevationData: number[];
 }
@@ -59,68 +67,53 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
   setHikeDifficulty,
   isSaving,
   setIsSaving,
-  planningStats,
   totalElevationGain,
   plannedRoute,
-  elevationData
+  planningWaypoints,
+  routeGeometryMode,
+  routeGeometrySource,
+  elevationData,
 }) => {
 
   const { showToast } = useToast();
+  const { user } = useAuth();
 
   /**
-   * Saves the planned hike to the backend.
-   */
+  * Saves the planned hike to the backend.
+  */
   const handleSave = async () => {
-    if (!hikeTitle) {
-      showToast("Please enter a title.", "error");
+    const plannedPayload = buildPlannedRoutePayload({
+      title: hikeTitle,
+      description: hikeDescription,
+      difficulty: hikeDifficulty,
+      totalElevationGain,
+      elevationData,
+      geometry: plannedRoute,
+      expectedStart: planningWaypoints[0],
+      expectedEnd: planningWaypoints[planningWaypoints.length - 1],
+      mode: routeGeometryMode,
+      source: routeGeometrySource,
+    });
+    if (!plannedPayload.valid) {
+      showToast(plannedPayload.message, "error");
       return;
     }
 
     setIsSaving(true);
     try {
-      let existingPlannedCount: number | null = null;
-      try {
-        existingPlannedCount = (await api.hikes.getUserPlanned()).length;
-      } catch {
-        const cachedPlanned = await api.cache.get<HikeSummary[]>("/hike/user-planned");
-        if (cachedPlanned) {
-          existingPlannedCount = cachedPlanned.length;
-        }
-      }
-
-      const queuedPlannedCount = (await syncManager.getQueue()).filter(
-        (request) => request.endpoint === "/hike/user-planned" && request.method === "POST"
-      ).length;
-
-      if (
-        existingPlannedCount !== null &&
-        existingPlannedCount + queuedPlannedCount >= APP_LIMITS.maxSavedRoutes
-      ) {
-        showToast(`You can only save ${APP_LIMITS.maxSavedRoutes} planned routes at a time. Delete one to add another.`, "info");
-        return;
-      }
-
-      const payload = {
-        title: hikeTitle,
-        description: hikeDescription,
-        difficulty: hikeDifficulty,
-        distance_km: planningStats.dist,
-        elevation_gain_m: totalElevationGain,
-        estimated_duration_minutes: Math.round(planningStats.dist * 13.3), // Roughly 4.5km/h
-        start_location: { type: "Point", coordinates: plannedRoute[0] },
-        path: plannedRoute.map((p, i) => ({ 
-          lat: p[1], 
-          lng: p[0], 
-          altitude: elevationData[Math.floor(i / (plannedRoute.length / elevationData.length))] || 0, 
-          timestamp: new Date().toISOString() 
-        })),
-      };
-
-      const res = await api.hikes.savePlannedRoute(payload);
-      if ("queued" in res && res.queued) {
-        showToast("Hike saved locally and will sync when online!", "success");
+      if (!user?.id) throw new Error("Sign in before saving a planned route.");
+      const owner = user.id;
+      const plan = buildPlannedRouteCreateBody(Crypto.randomUUID(), plannedPayload.payload);
+      const cached = await api.cache.get<HikeSummary[]>("/hike/user-planned");
+      if (await persistPlan(owner, plan, cached ?? [])) {
+        void syncManager.processQueue(owner).catch(() => {
+          showToast("Saved on this device. Sync will retry later.", "info");
+        });
       } else {
-        showToast("Hike saved to your collection!", "success");
+        if ((await api.hikes.getUserPlanned()).length >= APP_LIMITS.maxSavedRoutes) {
+          throw new Error("Remove a saved route before adding another.");
+        }
+        await api.post("/hike/user-planned", JSON.parse(JSON.stringify(plan)), true, owner);
       }
       onSuccess();
     } catch (e: any) {
@@ -145,10 +138,11 @@ export const SaveHikeModal: React.FC<SaveHikeModalProps> = ({
           />
           <TextInput 
             style={[styles.input, { height: 80 }]} 
-            placeholder="Description" 
+            placeholder="Description (required)"
             value={hikeDescription} 
             onChangeText={setHikeDescription} 
             multiline 
+            accessibilityLabel="Route description, required"
             placeholderTextColor={THEME.text_dim} 
           />
           

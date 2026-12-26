@@ -12,26 +12,20 @@ type AuthLoadingScreenProps = {
 export function AuthLoadingScreen({
   label,
   title = "Heading back to the trail",
-  hint = "Securing your profile and syncing your next adventure.",
+  hint,
 }: AuthLoadingScreenProps) {
   return (
     <View style={styles.loadingScreen}>
       <View style={styles.loadingOrbPrimary} />
       <View style={styles.loadingOrbSecondary} />
       <View style={styles.loadingCard}>
-        <View style={styles.loadingBadge}>
-          <Ionicons name="trail-sign-outline" size={18} color={THEME.primary_fixed} />
-          <Text style={styles.loadingBadgeText}>Pathify Access</Text>
-        </View>
+        <Ionicons name="trail-sign" size={36} color={THEME.primary_fixed} />
         <Text style={styles.loadingTitle}>{title}</Text>
-        <Text style={styles.loadingCopy}>{label}</Text>
-        <View style={styles.loadingMeterTrack}>
-          <View style={styles.loadingMeterFill} />
-        </View>
         <View style={styles.loadingFooter}>
           <ActivityIndicator size="small" color={THEME.primary_fixed} />
-          <Text style={styles.loadingHint}>{hint}</Text>
+          <Text accessibilityLiveRegion="polite" style={[styles.loadingCopy, { flexShrink: 1 }]}>{label}</Text>
         </View>
+        {hint ? <Text style={styles.loadingHint}>{hint}</Text> : null}
       </View>
     </View>
   );
@@ -78,22 +72,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 12 },
     elevation: 8,
   },
-  loadingBadge: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: THEME.primary_container,
-    borderRadius: THEME.radius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 20,
-  },
-  loadingBadgeText: {
-    color: THEME.primary_fixed,
-    fontFamily: THEME.fonts.title,
-    fontSize: 13,
-  },
   loadingTitle: {
     color: THEME.on_primary,
     fontFamily: THEME.fonts.display,
@@ -107,20 +85,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 22,
     marginTop: 12,
-  },
-  loadingMeterTrack: {
-    width: "100%",
-    height: 10,
-    borderRadius: THEME.radius.md,
-    backgroundColor: "rgba(251, 249, 241, 0.14)",
-    marginTop: 24,
-    overflow: "hidden",
-  },
-  loadingMeterFill: {
-    width: "72%",
-    height: "100%",
-    borderRadius: THEME.radius.md,
-    backgroundColor: THEME.primary_fixed,
   },
   loadingFooter: {
     flexDirection: "row",

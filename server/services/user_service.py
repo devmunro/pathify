@@ -2,7 +2,7 @@ from bson import ObjectId
 from fastapi import HTTPException
 
 from schemas.editor_hike import EditorHikeOut
-from schemas.user import UserOut
+from schemas.user import UserOut, normalize_unit_system
 
 
 def serialize_user_doc(user_doc: dict) -> UserOut:
@@ -13,7 +13,7 @@ def serialize_user_doc(user_doc: dict) -> UserOut:
         profile_picture=user_doc.get("profile_picture"),
         bio=user_doc.get("bio"),
         location=user_doc.get("location"),
-        units=user_doc.get("units", "metric"),
+        units=normalize_unit_system(user_doc.get("units")),
         role=user_doc.get("role", "user"),
         created_at=user_doc.get("created_at"),
         last_login=user_doc.get("last_login"),
@@ -27,9 +27,23 @@ def ensure_user_doc(user_doc: dict | None) -> dict:
     return user_doc
 
 
+def completed_hike_filter():
+    # Historical one-shot records predate client IDs. A recorder create alone
+    # must not count as a completed hike.
+    return {
+        "deleted_at": None,
+        "$or": [
+            {"client_hike_id": None},
+            {"path.0": {"$exists": True}},
+            {"end_time": {"$ne": None}},
+        ],
+    }
+
+
 def build_user_stats_pipeline(user_id: ObjectId):
     return [
         {"$match": {"user_id": user_id}},
+        {"$match": completed_hike_filter()},
         {
             "$group": {
                 "_id": None,

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from bson import ObjectId
 import pydantic.networks as pydantic_networks
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 
 def _install_email_validator_stub():
@@ -37,6 +38,7 @@ _install_email_validator_stub()
 from routes.user import get_faved_hikes, get_me, get_user_stats, toggle_fave_hike, update_me  # noqa: E402
 import routes.user as user_module  # noqa: E402
 from schemas.user import UserUpdate  # noqa: E402
+from services.user_service import serialize_user_doc  # noqa: E402
 
 
 class FakeCursor:
@@ -157,6 +159,31 @@ class UserRoutesTests(unittest.TestCase):
         updated = self.run_async(update_me(UserUpdate(name="Summit Owner", units="imperial"), self.current_user))
         self.assertEqual(updated.name, "Summit Owner")
         self.assertEqual(updated.units, "imperial")
+
+    def test_unit_preference_is_owner_scoped(self):
+        other_id = ObjectId()
+        self.fake_db.users.docs[str(other_id)] = {
+            **self.user_doc,
+            "_id": other_id,
+            "email": "other@example.com",
+            "units": "metric",
+        }
+
+        updated = self.run_async(update_me(UserUpdate(units="imperial"), self.current_user))
+
+        self.assertEqual(updated.units, "imperial")
+        self.assertEqual(self.fake_db.users.docs[str(other_id)]["units"], "metric")
+
+    def test_legacy_or_invalid_stored_units_fall_back_to_metric(self):
+        legacy_doc = {**self.user_doc, "units": "nautical"}
+
+        self.assertEqual(serialize_user_doc(legacy_doc).units, "metric")
+
+    def test_unit_preference_rejects_unknown_and_null_values(self):
+        with self.assertRaises(ValidationError):
+            UserUpdate(units="nautical")
+        with self.assertRaises(ValidationError):
+            UserUpdate(units=None)
 
     def test_toggle_and_get_faves(self):
         hike_id = ObjectId()

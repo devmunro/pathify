@@ -1,6 +1,7 @@
 import React from "react";
 import { View, Text, StyleSheet, Dimensions } from "react-native";
 import { THEME } from "@/constants/Theme";
+import { useUnitFormatter } from "@/context/UnitPreferencesContext";
 
 const { width } = Dimensions.get("window");
 
@@ -17,6 +18,15 @@ interface ActivityStatsProps {
  * Displays total counts and performance milestones for the current user.
  */
 export const ActivityStats: React.FC<ActivityStatsProps> = ({ stats }) => {
+  const formatter = useUnitFormatter();
+  const distance = formatter.distanceMiles(stats?.total_miles ?? 0, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  const elevation = formatter.elevationMeters(stats?.total_elevation ?? 0, {
+    maximumFractionDigits: 0,
+  });
+
   return (
     <View style={styles.statsGrid}>
       <View style={styles.statBox}>
@@ -24,16 +34,12 @@ export const ActivityStats: React.FC<ActivityStatsProps> = ({ stats }) => {
         <Text style={styles.statLabel}>HIKES</Text>
       </View>
       <View style={styles.statBox}>
-        <Text style={styles.statNum}>{(stats?.total_miles || 0).toFixed(1)}</Text>
-        <Text style={styles.statLabel}>KILOMETERS</Text>
+        <Text style={styles.statNum}>{distance.value}</Text>
+        <Text style={styles.statLabel}>{distance.longUnit.toUpperCase()}</Text>
       </View>
       <View style={styles.statBox}>
-        <Text style={styles.statNum}>
-          {(stats?.total_elevation || 0) > 1000 
-            ? `${((stats?.total_elevation || 0)/1000).toFixed(1)}k` 
-            : (stats?.total_elevation || 0)}
-        </Text>
-        <Text style={styles.statLabel}>ELEVATION</Text>
+        <Text style={styles.statNum}>{elevation.value}</Text>
+        <Text style={styles.statLabel}>ELEVATION ({elevation.unit.toUpperCase()})</Text>
       </View>
     </View>
   );

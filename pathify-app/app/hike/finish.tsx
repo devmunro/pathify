@@ -17,10 +17,10 @@ import { useToast } from "@/components/ToastProvider";
 import { THEME } from "@/constants/Theme";
 import { useAuth } from "@/context/AuthContext";
 import { useHike } from "@/context/HikeContext";
+import { useUnitFormatter } from "@/context/UnitPreferencesContext";
 import type { HikeLifecycle } from "@/types/contracts/v1";
 import { getRecordingRepository } from "@/utils/database/recordingDatabase";
 import type { LocalHikeSnapshot } from "@/utils/database/recordingRepository";
-import { formatDuration, metersToFeet } from "@/utils/geo";
 import { logger } from "@/utils/logger";
 
 const { width, height } = Dimensions.get("window");
@@ -75,6 +75,7 @@ export default function FinishHike() {
   const { showToast } = useToast();
   const { isHydrating, user } = useAuth();
   const { acknowledgeCompletionReview } = useHike();
+  const formatter = useUnitFormatter();
   const hikeId = normalizeHikeId(params.hikeId);
   const loadKey = hikeId && user?.id ? JSON.stringify([user.id, hikeId]) : null;
   const latestLoadKeyRef = useRef(loadKey);
@@ -213,11 +214,16 @@ export default function FinishHike() {
 
   const snapshot = currentState.snapshot;
   const acceptedPoints = snapshot.points.filter((point) => point.accepted === true);
-  const distanceKm = snapshot.hike.metrics.distance_m / 1000;
+  const distanceMeters = snapshot.hike.metrics.distance_m;
+  const distanceKm = distanceMeters / 1000;
   const durationSec = snapshot.hike.metrics.elapsed_time_s;
   const elevationGain = snapshot.hike.metrics.elevation_gain_m;
-  const feet = metersToFeet(elevationGain);
-  const averagePace = distanceKm > 0 ? (durationSec / 60) / distanceKm : 0;
+  const distance = formatter.distanceMeters(distanceMeters, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const elevation = formatter.elevationMeters(elevationGain);
+  const averagePace = formatter.pace(distanceMeters, durationSec);
   const isPathValid = acceptedPoints.length >= 2 && distanceKm > 0.01;
 
   const handleCloseLocalReview = async () => {
@@ -307,25 +313,25 @@ export default function FinishHike() {
                 <Text style={styles.warningTitle}>Insufficient Data</Text>
               </View>
               <Text style={styles.warningText}>
-                We recorded fewer than 10 metres of accepted movement. This completion will still remain on your device.
+                We recorded fewer than {formatter.shortDistanceMeters(10).text} of accepted movement. This completion will still remain on your device.
               </Text>
             </View>
           )}
 
           <View style={styles.mainStats}>
             <View style={styles.mainStat}>
-              <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
-              <Text style={styles.mainStatLab}>KILOMETERS</Text>
+              <Text style={styles.mainStatVal}>{distance.value}</Text>
+              <Text style={styles.mainStatLab}>{distance.longUnit.toUpperCase()}</Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.mainStat}>
-              <Text style={styles.mainStatVal}>{formatDuration(durationSec / 60)}</Text>
+              <Text style={styles.mainStatVal}>{formatter.durationSeconds(durationSec)}</Text>
               <Text style={styles.mainStatLab}>DURATION</Text>
             </View>
             <View style={styles.divider} />
             <View style={styles.mainStat}>
-              <Text style={styles.mainStatVal}>{Math.round(feet).toLocaleString()}</Text>
-              <Text style={styles.mainStatLab}>FEET UP</Text>
+              <Text style={styles.mainStatVal}>{elevation.value}</Text>
+              <Text style={styles.mainStatLab}>{elevation.unit.toUpperCase()} UP</Text>
             </View>
           </View>
 
@@ -333,10 +339,8 @@ export default function FinishHike() {
             <StatCard
               icon="speedometer-outline"
               label="AVERAGE PACE"
-              value={averagePace > 0 && Number.isFinite(averagePace)
-                ? `${Math.floor(averagePace)}'${Math.round((averagePace % 1) * 60).toString().padStart(2, "0")}"`
-                : "N/A"}
-              subValue="min / km"
+              value={averagePace.value}
+              subValue={averagePace.value === "N/A" ? undefined : averagePace.unit}
             />
           </View>
 

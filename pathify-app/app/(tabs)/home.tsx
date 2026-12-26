@@ -13,8 +13,11 @@ import { FeaturedHikeCard } from "../../components/home/FeaturedHikeCard";
 import { NearbyHikesList } from "../../components/home/NearbyHikesList";
 import { HomeSkeleton } from "../../components/home/HomeSkeleton";
 import { ErrorState } from "../../components/common/ErrorState";
+import { useToast } from "../../components/ToastProvider";
 import type { HikeSummary } from "@/types/domain";
 import { refreshAppState } from "../../utils/appRefresh";
+import { routeMapLocation, storeRouteForNavigation } from "../../utils/routeNavigation";
+import { logger } from "@/utils/logger";
 
 /**
  * Home Screen component.
@@ -22,6 +25,7 @@ import { refreshAppState } from "../../utils/appRefresh";
  */
 export default function Home() {
   const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const {
     user,
     featuredHike,
@@ -37,20 +41,19 @@ export default function Home() {
   } = useHomeData();
 
   const startFeaturedHike = (trail: HikeSummary) => {
-    if (!trail || !trail.path || trail.path.length === 0) return;
-    
-    // Extract start point for centering
-    const startPoint = trail.path[0];
-    
-    router.push({
-      pathname: "/map",
-      params: { 
-        selectedRoute: JSON.stringify(trail.path),
-        routeName: trail.title || "Guided Tour",
-        latitude: startPoint.lat,
-        longitude: startPoint.lng
+    void (async () => {
+      if (!user?.id) {
+        showToast("Sign in again before opening this route.", "error");
+        return;
       }
-    });
+      try {
+        await storeRouteForNavigation(user.id, trail);
+        router.push(routeMapLocation(trail.id));
+      } catch (error) {
+        logger.warn("Could not prepare the selected featured route", error);
+        showToast("This route could not be opened safely. Refresh Home and try again.", "error");
+      }
+    })();
   };
 
   if (loading && !user) {
@@ -58,7 +61,9 @@ export default function Home() {
   }
 
   const handleRefresh = async () => {
-    await refreshAppState();
+    if (user?.id) {
+      await refreshAppState(user.id);
+    }
     await loadData(true);
   };
 

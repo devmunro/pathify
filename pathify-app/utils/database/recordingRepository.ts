@@ -1,4 +1,6 @@
 import type { HikeDTO, HikeLifecycle, PointDTO } from "@/types/contracts/v1";
+import { assertValidAccountId, isValidAccountId } from "@/utils/accountNamespace";
+import type { CompletionEventV2 } from "@/utils/completionPublication";
 import {
   POINT_VALIDATION_VERSION,
   validateObservedPoint,
@@ -17,6 +19,13 @@ import {
   type MetricEvent,
   type MetricPoint,
 } from "@/utils/recording/metrics";
+import {
+  OUTBOX_PAYLOAD_VERSION,
+  type JsonObject,
+  type OutboxCommandV1,
+  type RecorderOutboxCommandKind,
+} from "./outboxCodec";
+import { enqueueOutboxCommand, OutboxConflictError } from "./outboxRepository";
 
 export type SqlResult = { changes: number; lastInsertRowId: number };
 
@@ -34,18 +43,19 @@ export type RecordingDatabase = RecordingTransaction & {
 
 export type LocalHikeInsert = {
   clientHikeId: string;
+  ownerId: string;
   lifecycle: HikeLifecycle;
   startedAt: string;
   createdAt: string;
   title?: string;
   notes?: string | null;
-  ownerId?: string | null;
   routeId?: string | null;
   metadata?: Record<string, unknown>;
 };
 
 export type OutboxEntryInsert = {
   id: string;
+  ownerId: string;
   hikeId: string;
   entityType: "hike" | "point" | "segment_event" | "summary";
   entityId: string;
@@ -56,6 +66,7 @@ export type OutboxEntryInsert = {
 
 export type OutboxQueueRow = {
   id: string;
+  owner_id: string;
   hike_id: string;
   entity_type: string;
   entity_id: string;
@@ -68,12 +79,100 @@ export type OutboxQueueRow = {
   updated_at: string;
 };
 
-const ACTIVE_RECORDING_SESSION_KEY = "active_recording_session";
+const ACTIVE_RECORDING_SESSION_KEY_PREFIX = "active_recording_session:";
 const PENDING_COMPLETION_REVIEW_KEY_PREFIX = "pending_completion_review:";
 export const LOCAL_DRAFT_RETENTION_DAYS = 7;
 const PRUNABLE_LIFECYCLES: readonly HikeLifecycle[] = ["draft", "preparing", "start_failed", "discarded", "deleted"];
 
+const RECORDER_OWNER_ALIASES = ["ownerId", "owner_id"] as const;
+const RECORDER_HIKE_ALIASES = ["hikeId", "hike_id", "client_hike_id"] as const;
+
+function recorderOutboxKind(
+  entityType: OutboxEntryInsert["entityType"],
+  operation: OutboxEntryInsert["operation"]
+): RecorderOutboxCommandKind {
+  const identity = `${entityType}:${operation}`;
+  switch (identity) {
+    case "hike:create": return "recorder_hike_create";
+    case "hike:update": return "recorder_hike_update";
+    case "point:create": return "recorder_point_create";
+    case "segment_event:create": return "recorder_segment_event_create";
+    case "summary:update": return "recorder_summary_update";
+    default: throw new OutboxConflictError(`Unsupported recorder outbox command: ${identity}.`);
+  }
+}
+
+function recorderHikeAlias(kind: RecorderOutboxCommandKind): "hikeId" | "hike_id" | "client_hike_id" {
+  switch (kind) {
+    case "recorder_hike_create":
+    case "recorder_hike_update": return "client_hike_id";
+    case "recorder_summary_update": return "hike_id";
+    case "recorder_point_create":
+    case "recorder_segment_event_create": return "hikeId";
+  }
+}
+
+function recorderCommand(
+  kind: RecorderOutboxCommandKind,
+  ownerId: string,
+  hikeId: string,
+  payload: Record<string, unknown>
+): OutboxCommandV1 {
+  const validatedOwnerId = assertValidAccountId(ownerId);
+  for (const alias of RECORDER_OWNER_ALIASES) {
+    if (Object.prototype.hasOwnProperty.call(payload, alias) && payload[alias] !== validatedOwnerId) {
+      throw new OutboxConflictError(`Recorder payload ${alias} disagrees with its owner.`);
+    }
+  }
+  for (const alias of RECORDER_HIKE_ALIASES) {
+    if (Object.prototype.hasOwnProperty.call(payload, alias) && payload[alias] !== hikeId) {
+      throw new OutboxConflictError(`Recorder payload ${alias} disagrees with its hike.`);
+    }
+  }
+  const withIdentity = {
+    ...payload,
+    owner_id: validatedOwnerId,
+    [recorderHikeAlias(kind)]: hikeId,
+  };
+  let body: unknown;
+  try {
+    body = JSON.parse(JSON.stringify(withIdentity)) as unknown;
+  } catch (error) {
+    throw new OutboxConflictError(`Recorder payload is not JSON-safe: ${String(error)}`);
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new OutboxConflictError("Recorder payload must be a JSON object.");
+  }
+  return {
+    version: OUTBOX_PAYLOAD_VERSION,
+    kind,
+    ownerId: validatedOwnerId,
+    hikeId,
+    body: body as JsonObject,
+  };
+}
+
+async function enqueueRecorderCommand(
+  transaction: RecordingTransaction,
+  input: {
+    id: string;
+    kind: RecorderOutboxCommandKind;
+    ownerId: string;
+    hikeId: string;
+    payload: Record<string, unknown>;
+    createdAt: string;
+  }
+): Promise<void> {
+  await enqueueOutboxCommand(transaction, {
+    id: input.id,
+    idempotencyKey: input.id,
+    command: recorderCommand(input.kind, input.ownerId, input.hikeId, input.payload),
+    createdAt: input.createdAt,
+  });
+}
+
 export type ActiveRecordingSession = {
+  ownerId: string;
   hikeId: string;
   deviceSessionId: string;
   segmentId: string;
@@ -117,6 +216,7 @@ export type ObservedPointInput = {
 };
 
 export type PersistedObservedPoint = ObservedPointInput & {
+  ownerId: string;
   hikeId: string;
   deviceSessionId: string;
   segmentId: string;
@@ -200,7 +300,7 @@ export type CompletionReviewAcknowledgement =
 type LocalHikeRow = {
   client_hike_id: string;
   server_hike_id: string | null;
-  owner_id: string | null;
+  owner_id: string;
   route_id: string | null;
   lifecycle: HikeLifecycle;
   title: string;
@@ -240,6 +340,16 @@ type LocalSegmentEventRow = Pick<MetricEvent, "eventType" | "occurredAt"> & {
   metadata_json?: string;
 };
 
+type CompletionSegmentEventRow = {
+  id: string;
+  segment_id: string;
+  event_type: CompletionEventV2["event_type"];
+  lifecycle_from: CompletionEventV2["lifecycle_from"];
+  lifecycle_to: CompletionEventV2["lifecycle_to"];
+  occurred_at: string;
+  recorded_at: string;
+};
+
 type LocalSummaryRow = {
   distance_m: number;
   elapsed_time_s: number;
@@ -273,10 +383,10 @@ export type RecoveredRecording = LocalHikeSnapshot & {
 };
 
 export type RecordingRecoveryOptions = {
+  ownerId: string;
   recoveredAt?: string;
   fallbackDeviceSessionId?: string;
   fallbackSegmentId?: string;
-  ownerId?: string;
 };
 
 export class MissingActiveRecordingSessionError extends Error {
@@ -369,21 +479,19 @@ export class RecordingRepository {
    * observation in one transaction. No public Recording lifecycle exists yet.
    */
   async prepareRecordingStart(input: PrepareRecordingStartInput): Promise<PersistedObservedPoint> {
+    const ownerId = assertValidAccountId(input.hike.ownerId);
     let prepared: PersistedObservedPoint | null = null;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      if (!isValidLocalOwnerId(input.hike.ownerId)) {
-        throw new ActiveRecordingOperationConflictError("A durable recording requires an authenticated owner.");
-      }
-      if (await this.getActiveSession(transaction)) {
+      if (await this.getSingleActiveSession(transaction)) {
         throw new ActiveRecordingOperationConflictError("An active recording session already exists.");
       }
-      const activeHike = await transaction.getFirstAsync<{ client_hike_id: string }>(
-        `SELECT client_hike_id FROM hikes
+      const activeHike = await transaction.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM hikes
          WHERE lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
-         ORDER BY started_at DESC LIMIT 1`
+         LIMIT 1`
       );
       if (activeHike) {
-        throw new ActiveRecordingOperationConflictError(`Active hike ${activeHike.client_hike_id} has no session.`);
+        throw new ActiveRecordingOperationConflictError("An active hike exists without a recoverable session.");
       }
 
       await transaction.runAsync(
@@ -392,7 +500,7 @@ export class RecordingRepository {
           metadata_json, created_at, updated_at
         ) VALUES (?, ?, ?, 'preparing', ?, ?, ?, ?, ?, ?)`,
         input.hike.clientHikeId,
-        input.hike.ownerId ?? null,
+        ownerId,
         input.hike.routeId ?? null,
         input.hike.title ?? "",
         input.hike.notes ?? null,
@@ -402,12 +510,14 @@ export class RecordingRepository {
         input.hike.createdAt
       );
       await transaction.runAsync(
-        "INSERT INTO hike_summaries (hike_id, updated_at) VALUES (?, ?)",
+        "INSERT INTO hike_summaries (owner_id, hike_id, updated_at) VALUES (?, ?, ?)",
+        ownerId,
         input.hike.clientHikeId,
         input.hike.createdAt
       );
 
       const session: ActiveRecordingSession = {
+        ownerId,
         hikeId: input.hike.clientHikeId,
         deviceSessionId: input.deviceSessionId,
         segmentId: input.segmentId,
@@ -423,6 +533,7 @@ export class RecordingRepository {
       if (!validation.accepted) throw new RejectedInitialLocationError(validation.rejectionReason);
       const saved: PersistedObservedPoint = {
         ...input.seed,
+        ownerId,
         hikeId: session.hikeId,
         deviceSessionId: session.deviceSessionId,
         segmentId: session.segmentId,
@@ -440,7 +551,7 @@ export class RecordingRepository {
         `UPDATE hike_summaries SET
           distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?, highest_altitude_m = ?, lowest_altitude_m = ?,
           point_count = ?, metric_state = 'provisional', metric_version_json = ?, updated_at = ?
-         WHERE hike_id = ?`,
+         WHERE owner_id = ? AND hike_id = ?`,
         accumulator.distanceM,
         accumulator.elevationGainM,
         accumulator.elevationLossM,
@@ -449,17 +560,19 @@ export class RecordingRepository {
         accumulator.pointCount,
         JSON.stringify(metricVersion(saved.receivedAt, saved.sequence)),
         saved.receivedAt,
+        ownerId,
         saved.hikeId
       );
       await transaction.runAsync(
-        "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+        "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE owner_id = ? AND client_hike_id = ?",
         saved.sequence,
         saved.receivedAt,
+        ownerId,
         saved.hikeId
       );
       await transaction.runAsync(
         "INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)",
-        ACTIVE_RECORDING_SESSION_KEY,
+        activeRecordingSessionKey(ownerId),
         JSON.stringify(session),
         saved.receivedAt
       );
@@ -492,19 +605,32 @@ export class RecordingRepository {
       if (transition !== "applied") {
         throw new RecordingOperationMismatchError(input.operationId);
       }
+      const createSource = await transaction.getFirstAsync<Pick<
+        LocalHikeRow,
+        "route_id" | "title" | "notes" | "started_at"
+      >>(
+        `SELECT route_id, title, notes, started_at FROM hikes
+         WHERE owner_id = ? AND client_hike_id = ?`,
+        session.ownerId,
+        session.hikeId
+      );
+      if (!createSource) throw new MissingActiveHikeError(session.hikeId);
       delete session.pendingOperation;
       await writeActiveSession(transaction, session, input.recordedAt);
-      await transaction.runAsync(
-        `INSERT INTO sync_outbox (
-          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-        ) VALUES (?, ?, 'hike', ?, 'create', ?, ?, ?)`,
-        `${session.hikeId}:hike:create`,
-        session.hikeId,
-        session.hikeId,
-        JSON.stringify({ client_hike_id: session.hikeId, lifecycle: "recording" }),
-        input.recordedAt,
-        input.recordedAt
-      );
+      await enqueueRecorderCommand(transaction, {
+        id: `${session.hikeId}:hike:create`,
+        kind: "recorder_hike_create",
+        ownerId: session.ownerId,
+        hikeId: session.hikeId,
+        payload: {
+          title: createSource.title.trim() || "Recorded hike",
+          description: createSource.notes ?? "",
+          start_time: createSource.started_at,
+          route_id: createSource.route_id,
+          route_version: null,
+        },
+        createdAt: input.recordedAt,
+      });
       hikeId = session.hikeId;
     });
     if (!hikeId) throw new RecordingOperationMismatchError(input.operationId);
@@ -515,11 +641,13 @@ export class RecordingRepository {
   async failPreparedStart(hikeId: string, operationId: string, failedAt: string): Promise<boolean> {
     let failed = false;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      const session = await this.getActiveSession(transaction);
+      const session = await this.getSingleActiveSession(transaction);
       if (!session || session.hikeId !== hikeId) return;
+      await this.requireSessionOwnerMatch(transaction, session);
       requirePendingStart(session, operationId, hikeId);
       const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        "SELECT lifecycle FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+        session.ownerId,
         hikeId
       );
       if (!hike) throw new MissingActiveHikeError(hikeId);
@@ -528,15 +656,45 @@ export class RecordingRepository {
       }
       const update = await transaction.runAsync(
         `UPDATE hikes SET lifecycle = 'start_failed', updated_at = ?
-         WHERE client_hike_id = ? AND lifecycle = 'preparing'`,
+         WHERE owner_id = ? AND client_hike_id = ? AND lifecycle = 'preparing'`,
         failedAt,
+        session.ownerId,
         hikeId
       );
       if (update.changes !== 1) throw new LifecycleTransitionConflictError("preparing", hike.lifecycle);
-      await transaction.runAsync("DELETE FROM sync_outbox WHERE hike_id = ?", hikeId);
+      const claimedCommand = await transaction.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM sync_outbox
+         WHERE owner_id = ? AND hike_id = ? AND status = 'processing' LIMIT 1`,
+        session.ownerId,
+        hikeId
+      );
+      if (claimedCommand) {
+        throw new ActiveRecordingOperationConflictError(
+          "A claimed recorder command prevents failed-start cleanup."
+        );
+      }
+      await transaction.runAsync(
+        `DELETE FROM sync_point_batch_members
+         WHERE owner_id = ? AND batch_id IN (
+           SELECT batch_id FROM sync_point_batches WHERE owner_id = ? AND hike_id = ?
+         )`,
+        session.ownerId,
+        session.ownerId,
+        hikeId
+      );
+      await transaction.runAsync(
+        "DELETE FROM sync_point_batches WHERE owner_id = ? AND hike_id = ?",
+        session.ownerId,
+        hikeId
+      );
+      await transaction.runAsync(
+        "DELETE FROM sync_outbox WHERE owner_id = ? AND hike_id = ?",
+        session.ownerId,
+        hikeId
+      );
       const removedSession = await transaction.runAsync(
         "DELETE FROM local_database_metadata WHERE key = ?",
-        ACTIVE_RECORDING_SESSION_KEY
+        activeRecordingSessionKey(session.ownerId)
       );
       if (removedSession.changes !== 1) throw new MissingActiveRecordingSessionError();
       failed = true;
@@ -551,7 +709,8 @@ export class RecordingRepository {
       const session = await this.requireActiveSession(transaction);
       if (session.pendingOperation) throw new ActiveRecordingOperationConflictError();
       const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
+        "SELECT lifecycle FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+        session.ownerId,
         session.hikeId
       );
       if (!hike) throw new MissingActiveHikeError(session.hikeId);
@@ -575,8 +734,9 @@ export class RecordingRepository {
   async cancelRecordingFinish(intent: RecordingFinishIntent, cancelledAt: string): Promise<boolean> {
     let cancelled = false;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      const session = await this.getActiveSession(transaction);
+      const session = await this.getSingleActiveSession(transaction);
       if (!session || session.hikeId !== intent.hikeId) return;
+      await this.requireSessionOwnerMatch(transaction, session);
       requirePendingFinish(session, intent);
       delete session.pendingOperation;
       await writeActiveSession(transaction, session, cancelledAt);
@@ -592,7 +752,8 @@ export class RecordingRepository {
       const session = await this.requireActiveSession(transaction);
       const pending = requirePendingFinish(session, input);
       const ownedHike = await transaction.getFirstAsync<Pick<LocalHikeRow, "owner_id">>(
-        "SELECT owner_id FROM hikes WHERE client_hike_id = ?",
+        "SELECT owner_id FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+        session.ownerId,
         session.hikeId
       );
       if (!ownedHike?.owner_id) {
@@ -619,13 +780,13 @@ export class RecordingRepository {
       const accumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
         && session.metricAccumulator
         ? session.metricAccumulator
-        : await rebuildMetricAccumulator(transaction, session.hikeId);
+        : await rebuildMetricAccumulator(transaction, session.ownerId, session.hikeId);
       const updatedSummary = await transaction.runAsync(
         `UPDATE hike_summaries
          SET distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
            highest_altitude_m = ?, lowest_altitude_m = ?, point_count = ?,
            metric_state = 'provisional', metric_version_json = ?, updated_at = ?
-         WHERE hike_id = ?`,
+         WHERE owner_id = ? AND hike_id = ?`,
         accumulator.distanceM,
         accumulator.elevationGainM,
         accumulator.elevationLossM,
@@ -634,6 +795,7 @@ export class RecordingRepository {
         accumulator.pointCount,
         JSON.stringify(metricVersion(input.recordedAt, accumulator.lastAcceptedSequence)),
         input.recordedAt,
+        session.ownerId,
         session.hikeId
       );
       if (updatedSummary.changes !== 1) {
@@ -642,7 +804,8 @@ export class RecordingRepository {
       const summary = await transaction.getFirstAsync<LocalSummaryRow>(
         `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
           elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
-          metric_version_json, updated_at FROM hike_summaries WHERE hike_id = ?`,
+          metric_version_json, updated_at FROM hike_summaries WHERE owner_id = ? AND hike_id = ?`,
+        session.ownerId,
         session.hikeId
       );
       if (!summary) throw new Error(`Missing local summary for hike ${session.hikeId}.`);
@@ -650,47 +813,98 @@ export class RecordingRepository {
       const metricVersionPayload = serializedMetricVersion
         ? JSON.parse(serializedMetricVersion) as Record<string, unknown>
         : null;
-      await transaction.runAsync(
-        `INSERT INTO sync_outbox (
-          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-        ) VALUES (?, ?, 'summary', ?, 'update', ?, ?, ?)`,
-        `${session.hikeId}:summary:final`,
-        session.hikeId,
-        session.hikeId,
-        JSON.stringify({ hike_id: session.hikeId, ...summaryFields, metric_version: metricVersionPayload }),
-        input.recordedAt,
-        input.recordedAt
+      if (!metricVersionPayload) {
+        throw new Error(`Missing provisional metric version for hike ${session.hikeId}.`);
+      }
+      const publicationHike = await transaction.getFirstAsync<Pick<
+        LocalHikeRow,
+        "title" | "notes" | "route_id"
+      >>(
+        `SELECT title, notes, route_id FROM hikes
+         WHERE owner_id = ? AND client_hike_id = ?`,
+        session.ownerId,
+        session.hikeId
       );
-      await transaction.runAsync(
-        `INSERT INTO sync_outbox (
-          id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-        ) VALUES (?, ?, 'hike', ?, 'update', ?, ?, ?)`,
-        `${session.hikeId}:hike:complete`,
-        session.hikeId,
-        session.hikeId,
-        JSON.stringify({
-          client_hike_id: session.hikeId,
-          lifecycle: "completed_local",
-          finished_at: input.occurredAt,
-        }),
-        input.recordedAt,
-        input.recordedAt
+      if (!publicationHike) throw new Error(`Missing local hike ${session.hikeId}.`);
+      const publicationEventRows = await transaction.getAllAsync<CompletionSegmentEventRow>(
+        `SELECT id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at
+         FROM segment_events
+         WHERE owner_id = ? AND hike_id = ?
+         ORDER BY occurred_at ASC, recorded_at ASC, rowid ASC`,
+        session.ownerId,
+        session.hikeId
       );
+      const publicationEvents: CompletionEventV2[] = publicationEventRows.map((event, eventOrder) => ({
+        event_id: event.id,
+        event_order: eventOrder,
+        segment_id: event.segment_id,
+        event_type: event.event_type,
+        lifecycle_from: event.lifecycle_from,
+        lifecycle_to: event.lifecycle_to,
+        occurred_at: event.occurred_at,
+        recorded_at: event.recorded_at,
+      }));
+      const summaryFactId = `${session.hikeId}:summary:final`;
+      await enqueueRecorderCommand(transaction, {
+        id: summaryFactId,
+        kind: "recorder_summary_update",
+        ownerId: session.ownerId,
+        hikeId: session.hikeId,
+        payload: { ...summaryFields, metric_version: metricVersionPayload },
+        createdAt: input.recordedAt,
+      });
+      await enqueueRecorderCommand(transaction, {
+        id: `${session.hikeId}:hike:complete`,
+        kind: "recorder_hike_update",
+        ownerId: session.ownerId,
+        hikeId: session.hikeId,
+        payload: {
+          finalization_id: input.operationId,
+          finalization_version: 2,
+          expected_hike_version: 1,
+          title: publicationHike.title.trim() || "Recorded hike",
+          notes: publicationHike.notes,
+          end_time: input.occurredAt,
+          final_sequence: session.nextSequence > 0 ? session.nextSequence - 1 : null,
+          route_id: publicationHike.route_id,
+          route_version: null,
+          events: publicationEvents,
+          provisional_metrics: {
+            schema_version: 1,
+            state: "provisional",
+            distance_m: summary.distance_m,
+            elapsed_time_s: summary.elapsed_time_s,
+            moving_time_s: summary.moving_time_s,
+            paused_time_s: summary.paused_time_s,
+            elevation_gain_m: summary.elevation_gain_m,
+            elevation_loss_m: summary.elevation_loss_m,
+            highest_altitude_m: summary.highest_altitude_m,
+            lowest_altitude_m: summary.lowest_altitude_m,
+            point_count: summary.point_count,
+            version: metricVersionPayload,
+          },
+          component_fact_ids: [
+            ...publicationEventRows.map((event) => `${session.hikeId}:segment-event:${event.id}`),
+            summaryFactId,
+          ],
+        },
+        createdAt: input.recordedAt,
+      });
       const pendingReview: PendingCompletionReview = {
         hikeId: session.hikeId,
-        ownerId: ownedHike.owner_id,
+        ownerId: session.ownerId,
         completedAt: input.occurredAt,
       };
       await transaction.runAsync(
         `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        pendingCompletionReviewKey(ownedHike.owner_id),
+        pendingCompletionReviewKey(session.ownerId),
         JSON.stringify(pendingReview),
         input.recordedAt
       );
       const removedSession = await transaction.runAsync(
         "DELETE FROM local_database_metadata WHERE key = ?",
-        ACTIVE_RECORDING_SESSION_KEY
+        activeRecordingSessionKey(session.ownerId)
       );
       if (removedSession.changes !== 1) throw new MissingActiveRecordingSessionError();
       hikeId = session.hikeId;
@@ -700,55 +914,71 @@ export class RecordingRepository {
   }
 
   async createHike(hike: LocalHikeInsert): Promise<void> {
-    await this.database.runAsync(
-      `INSERT INTO hikes (
-        client_hike_id, owner_id, route_id, lifecycle, title, notes, started_at,
-        metadata_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      hike.clientHikeId,
-      hike.ownerId ?? null,
-      hike.routeId ?? null,
-      hike.lifecycle,
-      hike.title ?? "",
-      hike.notes ?? null,
-      hike.startedAt,
-      JSON.stringify(hike.metadata ?? {}),
-      hike.createdAt,
-      hike.createdAt
-    );
-    await this.database.runAsync(
-      `INSERT INTO hike_summaries (hike_id, updated_at) VALUES (?, ?)`,
-      hike.clientHikeId,
-      hike.createdAt
-    );
+    const ownerId = assertValidAccountId(hike.ownerId);
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      await transaction.runAsync(
+        `INSERT INTO hikes (
+          client_hike_id, owner_id, route_id, lifecycle, title, notes, started_at,
+          metadata_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        hike.clientHikeId,
+        ownerId,
+        hike.routeId ?? null,
+        hike.lifecycle,
+        hike.title ?? "",
+        hike.notes ?? null,
+        hike.startedAt,
+        JSON.stringify(hike.metadata ?? {}),
+        hike.createdAt,
+        hike.createdAt
+      );
+      await transaction.runAsync(
+        "INSERT INTO hike_summaries (owner_id, hike_id, updated_at) VALUES (?, ?, ?)",
+        ownerId,
+        hike.clientHikeId,
+        hike.createdAt
+      );
+    });
   }
 
   async enqueue(entry: OutboxEntryInsert): Promise<void> {
-    await this.database.runAsync(
-      `INSERT INTO sync_outbox (
-        id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      entry.id,
-      entry.hikeId,
-      entry.entityType,
-      entry.entityId,
-      entry.operation,
-      JSON.stringify(entry.payload),
-      entry.createdAt,
-      entry.createdAt
-    );
+    const ownerId = assertValidAccountId(entry.ownerId);
+    const kind = recorderOutboxKind(entry.entityType, entry.operation);
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      const hike = await transaction.getFirstAsync<{ client_hike_id: string }>(
+        "SELECT client_hike_id FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+        ownerId,
+        entry.hikeId
+      );
+      if (!hike) throw new MissingActiveHikeError(entry.hikeId);
+      await enqueueRecorderCommand(transaction, {
+        id: entry.id,
+        kind,
+        ownerId,
+        hikeId: entry.hikeId,
+        payload: entry.payload,
+        createdAt: entry.createdAt,
+      });
+    });
   }
 
-  async getPendingOutboxCount(): Promise<number> {
+  async getPendingOutboxCount(ownerId: string): Promise<number> {
+    const validatedOwnerId = assertValidAccountId(ownerId);
     const row = await this.database.getFirstAsync<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM sync_outbox WHERE status = 'pending'"
+      `SELECT COUNT(*) AS count FROM sync_outbox
+       WHERE owner_id = ? AND status IN ('pending', 'processing', 'failed')`,
+      validatedOwnerId
     );
     return row?.count ?? 0;
   }
 
   /** Reads SQLite records through the canonical v1 DTO boundary used by UI. */
-  async getHikeSnapshot(hikeId: string, asOf = new Date().toISOString()): Promise<LocalHikeSnapshot | null> {
-    return readHikeSnapshot(this.database, hikeId, asOf);
+  async getHikeSnapshot(
+    hikeId: string,
+    ownerId: string,
+    asOf = new Date().toISOString()
+  ): Promise<LocalHikeSnapshot | null> {
+    return readHikeSnapshot(this.database, hikeId, assertValidAccountId(ownerId), asOf);
   }
 
   /** Reads a UI snapshot only when the local record belongs to the authenticated owner. */
@@ -757,7 +987,7 @@ export class RecordingRepository {
     ownerId: string,
     asOf = new Date().toISOString()
   ): Promise<LocalHikeSnapshot | null> {
-    return readHikeSnapshot(this.database, hikeId, asOf, ownerId);
+    return this.getHikeSnapshot(hikeId, ownerId, asOf);
   }
 
   /** Returns the crash-safe finish destination for one authenticated owner. */
@@ -826,7 +1056,8 @@ export class RecordingRepository {
   }
 
   /** Rebuilds the durable working checkpoint under the same writer lock used by callbacks. */
-  async recoverActiveRecording(options: RecordingRecoveryOptions = {}): Promise<RecoveredRecording | null> {
+  async recoverActiveRecording(options: RecordingRecoveryOptions): Promise<RecoveredRecording | null> {
+    const ownerId = assertValidAccountId(options.ownerId);
     const recoveredAt = options.recoveredAt ?? new Date().toISOString();
     let checkpoint: {
       snapshot: LocalHikeSnapshot;
@@ -842,32 +1073,48 @@ export class RecordingRepository {
     } | null = null;
 
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      const ownerClause = options.ownerId === undefined ? "" : " AND owner_id = ?";
       const activeRows = await transaction.getAllAsync<Pick<
         LocalHikeRow,
         "client_hike_id" | "lifecycle" | "latest_sequence" | "updated_at"
       >>(
         `SELECT client_hike_id, lifecycle, latest_sequence, updated_at FROM hikes
-         WHERE lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
-         ${ownerClause}
+         WHERE owner_id = ?
+           AND lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
          ORDER BY started_at DESC LIMIT 2`,
-        ...(options.ownerId === undefined ? [] : [options.ownerId])
+        ownerId
       );
-      const currentSession = await this.getActiveSession(transaction);
+      const currentSession = await this.getActiveSession(transaction, ownerId);
+      const deviceSession = await this.getSingleActiveSession(transaction);
+      if (deviceSession && deviceSession.ownerId !== ownerId) {
+        throw new ActiveRecordingRecoveryConflictError(
+          "The active recording checkpoint conflicts with the current recovery scope."
+        );
+      }
       if (activeRows.length === 0) {
+        const otherOwnerActiveHike = await transaction.getFirstAsync<{ found: number }>(
+          `SELECT 1 AS found FROM hikes
+           WHERE owner_id <> ?
+             AND lifecycle IN ('preparing', 'recording', 'paused', 'interrupted')
+           LIMIT 1`,
+          ownerId
+        );
+        if (otherOwnerActiveHike) {
+          throw new ActiveRecordingRecoveryConflictError(
+            "The active recording checkpoint conflicts with the current recovery scope."
+          );
+        }
         if (currentSession) {
           const referencedHike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle" | "owner_id">>(
-            "SELECT lifecycle, owner_id FROM hikes WHERE client_hike_id = ?",
+            "SELECT lifecycle, owner_id FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+            ownerId,
             currentSession.hikeId
           );
           const referencedIsActive = referencedHike
             && ["preparing", "recording", "paused", "interrupted"].includes(referencedHike.lifecycle);
-          const belongsToRequestedOwner = options.ownerId === undefined
-            || referencedHike?.owner_id === options.ownerId;
-          if (!referencedIsActive || belongsToRequestedOwner) {
+          if (!referencedIsActive) {
             const removed = await transaction.runAsync(
               "DELETE FROM local_database_metadata WHERE key = ?",
-              ACTIVE_RECORDING_SESSION_KEY
+              activeRecordingSessionKey(ownerId)
             );
             if (removed.changes !== 1) throw new MissingActiveRecordingSessionError();
           }
@@ -901,12 +1148,14 @@ export class RecordingRepository {
         `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
           observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
           accepted, rejection_reason, processing_version
-         FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+         FROM observed_points WHERE owner_id = ? AND hike_id = ? ORDER BY sequence ASC`,
+        ownerId,
         active.client_hike_id
       );
       const recoveryEvents = await transaction.getAllAsync<LocalSegmentEventRow>(
         `SELECT rowid AS event_order, segment_id, event_type, occurred_at, metadata_json FROM segment_events
-         WHERE hike_id = ? ORDER BY event_order ASC`,
+         WHERE owner_id = ? AND hike_id = ? ORDER BY event_order ASC`,
+        ownerId,
         active.client_hike_id
       );
       const lastPoint = pointRows.at(-1);
@@ -976,6 +1225,7 @@ export class RecordingRepository {
         .map(toMetricPoint)
         .reduce(accumulateMetricPoint, initialMetricAccumulator());
       const session: ActiveRecordingSession = {
+        ownerId,
         hikeId: active.client_hike_id,
         deviceSessionId,
         segmentId,
@@ -1004,7 +1254,7 @@ export class RecordingRepository {
       const updatedSummary = await transaction.runAsync(
         `UPDATE hike_summaries SET distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
           highest_altitude_m = ?, lowest_altitude_m = ?, point_count = ?, metric_state = 'provisional',
-          metric_version_json = ?, updated_at = ? WHERE hike_id = ?`,
+          metric_version_json = ?, updated_at = ? WHERE owner_id = ? AND hike_id = ?`,
         metricAccumulator.distanceM,
         metricAccumulator.elevationGainM,
         metricAccumulator.elevationLossM,
@@ -1013,6 +1263,7 @@ export class RecordingRepository {
         metricAccumulator.pointCount,
         JSON.stringify(metricVersion(recoveredAt, metricAccumulator.lastAcceptedSequence)),
         recoveredAt,
+        ownerId,
         active.client_hike_id
       );
       if (updatedSummary.changes !== 1) {
@@ -1020,9 +1271,10 @@ export class RecordingRepository {
       }
       if (active.latest_sequence < (lastPoint?.sequence ?? -1)) {
         const repairedHike = await transaction.runAsync(
-          "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+          "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE owner_id = ? AND client_hike_id = ?",
           lastPoint?.sequence ?? -1,
           recoveredAt,
+          ownerId,
           active.client_hike_id
         );
         if (repairedHike.changes !== 1) throw new MissingActiveHikeError(active.client_hike_id);
@@ -1030,12 +1282,12 @@ export class RecordingRepository {
       const writtenCheckpoint = await transaction.runAsync(
         `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ACTIVE_RECORDING_SESSION_KEY,
+        activeRecordingSessionKey(ownerId),
         JSON.stringify(session),
         recoveredAt
       );
       if (writtenCheckpoint.changes !== 1) throw new MissingActiveRecordingSessionError();
-      const snapshot = await readHikeSnapshot(transaction, active.client_hike_id, recoveredAt);
+      const snapshot = await readHikeSnapshot(transaction, active.client_hike_id, ownerId, recoveredAt);
       if (!snapshot) throw new MissingActiveHikeError(active.client_hike_id);
       checkpoint = {
         snapshot,
@@ -1075,39 +1327,54 @@ export class RecordingRepository {
   }
 
   /** Permanently removes a non-active local draft and all its bounded children. */
-  async deleteLocalDraft(hikeId: string): Promise<boolean> {
+  async deleteLocalDraft(hikeId: string, ownerId: string): Promise<boolean> {
+    const validatedOwnerId = assertValidAccountId(ownerId);
     let deleted = false;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      deleted = await this.deletePrunableHike(transaction, hikeId);
+      deleted = await this.deletePrunableHike(transaction, hikeId, validatedOwnerId);
     });
     return deleted;
   }
 
   /** Removes stale local drafts and terminal placeholders after the retention window. */
-  async pruneAbandonedDrafts(cutoffAt: string): Promise<number> {
+  async pruneAbandonedDrafts(ownerId: string, cutoffAt: string): Promise<number> {
+    const validatedOwnerId = assertValidAccountId(ownerId);
     let deleted = 0;
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
       const rows = await transaction.getAllAsync<{ client_hike_id: string }>(
         `SELECT client_hike_id FROM hikes
-         WHERE lifecycle IN ('draft', 'preparing', 'start_failed', 'discarded', 'deleted')
+         WHERE owner_id = ?
+           AND lifecycle IN ('draft', 'preparing', 'start_failed', 'discarded', 'deleted')
            AND updated_at < ?`,
+        validatedOwnerId,
         cutoffAt
       );
       for (const row of rows) {
-        if (await this.deletePrunableHike(transaction, row.client_hike_id)) deleted += 1;
+        if (await this.deletePrunableHike(transaction, row.client_hike_id, validatedOwnerId)) deleted += 1;
       }
     });
     return deleted;
   }
 
   async activateRecordingSession(session: ActiveRecordingSession, updatedAt: string): Promise<void> {
-    await this.database.runAsync(
-      `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      ACTIVE_RECORDING_SESSION_KEY,
-      JSON.stringify(session),
-      updatedAt
-    );
+    const ownerId = assertValidAccountId(session.ownerId);
+    parseActiveRecordingSession(JSON.stringify(session), ownerId);
+    await this.database.withExclusiveTransactionAsync(async (transaction) => {
+      await this.requireSessionOwnerMatch(transaction, session);
+      const existing = await this.getSingleActiveSession(transaction);
+      if (existing && (existing.ownerId !== ownerId || existing.hikeId !== session.hikeId)) {
+        throw new ActiveRecordingOperationConflictError(
+          "A different active recording session already exists on this device."
+        );
+      }
+      await transaction.runAsync(
+        `INSERT INTO local_database_metadata (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        activeRecordingSessionKey(session.ownerId),
+        JSON.stringify(session),
+        updatedAt
+      );
+    });
   }
 
   /** Writes a callback batch, its outbox records, and sequence checkpoint atomically. */
@@ -1120,21 +1387,17 @@ export class RecordingRepository {
     } = { current: null };
     try {
       await this.database.withExclusiveTransactionAsync(async (transaction) => {
-        const session = await this.getActiveSession(transaction);
+        const session = await this.getSingleActiveSession(transaction);
         if (!session) throw new MissingActiveRecordingSessionError();
         attemptedIdentity.current = {
           hikeId: session.hikeId,
           deviceSessionId: session.deviceSessionId,
         };
-        const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-          "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
-          session.hikeId
-        );
-        if (!hike) throw new MissingActiveHikeError(session.hikeId);
+        const hike = await this.requireSessionOwnerMatch(transaction, session);
         let metricAccumulator = session.metricProcessorVersion === METRIC_PROCESSOR_VERSION
           && session.metricAccumulator
           ? session.metricAccumulator
-          : await rebuildMetricAccumulator(transaction, session.hikeId);
+          : await rebuildMetricAccumulator(transaction, session.ownerId, session.hikeId);
 
         for (const point of points) {
           const sequence = session.nextSequence++;
@@ -1144,6 +1407,7 @@ export class RecordingRepository {
           }
           const saved: PersistedObservedPoint = {
             ...point,
+            ownerId: session.ownerId,
             hikeId: session.hikeId,
             deviceSessionId: session.deviceSessionId,
             segmentId: session.segmentId,
@@ -1163,7 +1427,9 @@ export class RecordingRepository {
         session.metricProcessorVersion = METRIC_PROCESSOR_VERSION;
         session.metricAccumulator = metricAccumulator;
         const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
-          "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+          `SELECT event_type, occurred_at FROM segment_events
+           WHERE owner_id = ? AND hike_id = ? ORDER BY occurred_at ASC`,
+          session.ownerId,
           last.hikeId
         );
         const duration = calculateDurationMetrics(
@@ -1175,7 +1441,7 @@ export class RecordingRepository {
           distance_m = ?, elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?,
           elevation_gain_m = ?, elevation_loss_m = ?, highest_altitude_m = ?, lowest_altitude_m = ?,
           point_count = ?, metric_state = 'provisional', metric_version_json = ?, updated_at = ?
-         WHERE hike_id = ?`,
+         WHERE owner_id = ? AND hike_id = ?`,
           metricAccumulator.distanceM,
           duration.elapsedTimeS,
           duration.movingTimeS,
@@ -1187,12 +1453,15 @@ export class RecordingRepository {
           metricAccumulator.pointCount,
           JSON.stringify(metricVersion(last.receivedAt, metricAccumulator.lastAcceptedSequence)),
           last.receivedAt,
+          session.ownerId,
           last.hikeId
         );
         await transaction.runAsync(
-          "UPDATE hikes SET latest_sequence = ?, updated_at = ? WHERE client_hike_id = ?",
+          `UPDATE hikes SET latest_sequence = ?, updated_at = ?
+           WHERE owner_id = ? AND client_hike_id = ?`,
           last.sequence,
           last.receivedAt,
+          session.ownerId,
           last.hikeId
         );
         await writeActiveSession(transaction, session, last.receivedAt);
@@ -1249,8 +1518,9 @@ export class RecordingRepository {
   ): Promise<PauseResumeTransitionResult | "missing_session"> {
     let result: PauseResumeTransitionResult | "missing_session" = "missing_session";
     await this.database.withExclusiveTransactionAsync(async (transaction) => {
-      const session = await this.getActiveSession(transaction);
+      const session = await this.getSingleActiveSession(transaction);
       if (!session) return;
+      await this.requireSessionOwnerMatch(transaction, session);
       if (rejectPendingOperation && session.pendingOperation) {
         throw new ActiveRecordingOperationConflictError();
       }
@@ -1268,8 +1538,9 @@ export class RecordingRepository {
     const segmentId = event.nextSegmentId ?? session.segmentId;
     if (expectedLifecycle) {
       const current = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle">>(
-        "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
-        session.hikeId
+        "SELECT lifecycle FROM hikes WHERE client_hike_id = ? AND owner_id = ?",
+        session.hikeId,
+        session.ownerId
       );
       if (!current) throw new MissingActiveHikeError(session.hikeId);
       if (current.lifecycle === event.lifecycleTo) return "already_applied";
@@ -1279,11 +1550,12 @@ export class RecordingRepository {
       const update = await transaction.runAsync(
         `UPDATE hikes
          SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
-         WHERE client_hike_id = ? AND lifecycle = ?`,
+         WHERE owner_id = ? AND client_hike_id = ? AND lifecycle = ?`,
         event.lifecycleTo,
         event.lifecycleTo,
         event.occurredAt,
         event.recordedAt,
+        session.ownerId,
         session.hikeId,
         expectedLifecycle
       );
@@ -1294,18 +1566,20 @@ export class RecordingRepository {
       await transaction.runAsync(
         `UPDATE hikes
          SET lifecycle = ?, finished_at = CASE WHEN ? = 'completed_local' THEN ? ELSE finished_at END, updated_at = ?
-         WHERE client_hike_id = ?`,
+         WHERE owner_id = ? AND client_hike_id = ?`,
         event.lifecycleTo,
         event.lifecycleTo,
         event.occurredAt,
         event.recordedAt,
+        session.ownerId,
         session.hikeId
       );
     }
     await transaction.runAsync(
       `INSERT INTO segment_events (
-        id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        owner_id, id, hike_id, segment_id, event_type, lifecycle_from, lifecycle_to, occurred_at, recorded_at, metadata_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      session.ownerId,
       event.id,
       session.hikeId,
       segmentId,
@@ -1316,19 +1590,18 @@ export class RecordingRepository {
       event.recordedAt,
       JSON.stringify(event.metadata ?? {})
     );
-    await transaction.runAsync(
-      `INSERT INTO sync_outbox (
-        id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-      ) VALUES (?, ?, 'segment_event', ?, 'create', ?, ?, ?)`,
-      `${session.hikeId}:segment-event:${event.id}`,
-      session.hikeId,
-      event.id,
-      JSON.stringify({ ...event, hikeId: session.hikeId, segmentId }),
-      event.recordedAt,
-      event.recordedAt
-    );
+    await enqueueRecorderCommand(transaction, {
+      id: `${session.hikeId}:segment-event:${event.id}`,
+      kind: "recorder_segment_event_create",
+      ownerId: session.ownerId,
+      hikeId: session.hikeId,
+      payload: { ...event, segmentId },
+      createdAt: event.recordedAt,
+    });
     const eventRows = await transaction.getAllAsync<LocalSegmentEventRow>(
-      "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+      `SELECT event_type, occurred_at FROM segment_events
+       WHERE owner_id = ? AND hike_id = ? ORDER BY occurred_at ASC`,
+      session.ownerId,
       session.hikeId
     );
     const duration = calculateDurationMetrics(
@@ -1338,11 +1611,12 @@ export class RecordingRepository {
     await transaction.runAsync(
       `UPDATE hike_summaries
        SET elapsed_time_s = ?, moving_time_s = ?, paused_time_s = ?, updated_at = ?
-       WHERE hike_id = ?`,
+       WHERE owner_id = ? AND hike_id = ?`,
       duration.elapsedTimeS,
       duration.movingTimeS,
       duration.pausedTimeS,
       event.recordedAt,
+      session.ownerId,
       session.hikeId
     );
 
@@ -1353,50 +1627,120 @@ export class RecordingRepository {
     return "applied";
   }
 
-  private async requireActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession> {
-    const session = await this.getActiveSession(transaction);
+  private async requireActiveSession(transaction: RecordingTransaction): Promise<ActiveRecordingSession> {
+    const session = await this.getSingleActiveSession(transaction);
     if (!session) throw new MissingActiveRecordingSessionError();
+    await this.requireSessionOwnerMatch(transaction, session);
     return session;
   }
 
-  private async getActiveSession(transaction: Pick<RecordingTransaction, "getFirstAsync">): Promise<ActiveRecordingSession | null> {
+  private async getActiveSession(
+    transaction: Pick<RecordingTransaction, "getFirstAsync">,
+    ownerId: string
+  ): Promise<ActiveRecordingSession | null> {
+    const validatedOwnerId = assertValidAccountId(ownerId);
     const row = await transaction.getFirstAsync<{ value: string }>(
       "SELECT value FROM local_database_metadata WHERE key = ?",
-      ACTIVE_RECORDING_SESSION_KEY
+      activeRecordingSessionKey(validatedOwnerId)
     );
     if (!row) return null;
-
-    let session: ActiveRecordingSession;
-    try {
-      session = JSON.parse(row.value) as ActiveRecordingSession;
-    } catch (error) {
-      throw new ActiveRecordingRecoveryConflictError(`The active recording checkpoint is not valid JSON: ${String(error)}`);
-    }
-    const validIdentity = typeof session.hikeId === "string" && session.hikeId.trim().length > 0
-      && typeof session.deviceSessionId === "string" && session.deviceSessionId.trim().length > 0
-      && typeof session.segmentId === "string" && session.segmentId.trim().length > 0
-      && Number.isInteger(session.nextSequence) && session.nextSequence >= 0;
-    if (!validIdentity || !isValidPendingOperation(session.pendingOperation)) {
-      throw new ActiveRecordingRecoveryConflictError("The active recording checkpoint has an invalid runtime shape.");
-    }
-    return session;
+    return parseActiveRecordingSession(row.value, validatedOwnerId);
   }
 
-  private async deletePrunableHike(transaction: RecordingTransaction, hikeId: string): Promise<boolean> {
+  private async getSingleActiveSession(
+    transaction: Pick<RecordingTransaction, "getAllAsync">
+  ): Promise<ActiveRecordingSession | null> {
+    const rows = await transaction.getAllAsync<{ key: string; value: string }>(
+      `SELECT key, value FROM local_database_metadata
+       WHERE key LIKE ? ORDER BY key ASC`,
+      `${ACTIVE_RECORDING_SESSION_KEY_PREFIX}%`
+    );
+    const accountRows = rows.filter(({ key }) => (
+      isValidAccountId(key.slice(ACTIVE_RECORDING_SESSION_KEY_PREFIX.length))
+    ));
+    if (accountRows.length > 1) {
+      throw new ActiveRecordingRecoveryConflictError(
+        "Multiple account-scoped active recording checkpoints require explicit repair."
+      );
+    }
+    const row = accountRows[0];
+    if (!row) return null;
+    const ownerId = row.key.slice(ACTIVE_RECORDING_SESSION_KEY_PREFIX.length);
+    return parseActiveRecordingSession(row.value, ownerId);
+  }
+
+  private async requireSessionOwnerMatch(
+    transaction: Pick<RecordingTransaction, "getFirstAsync">,
+    session: ActiveRecordingSession
+  ): Promise<Pick<LocalHikeRow, "lifecycle" | "owner_id">> {
+    const hike = await transaction.getFirstAsync<Pick<LocalHikeRow, "lifecycle" | "owner_id">>(
+      "SELECT lifecycle, owner_id FROM hikes WHERE client_hike_id = ? AND owner_id = ?",
+      session.hikeId,
+      session.ownerId
+    );
+    if (!hike) {
+      throw new ActiveRecordingRecoveryConflictError(
+        `Active session ${session.hikeId} does not belong to owner ${session.ownerId}.`
+      );
+    }
+    return hike;
+  }
+
+  private async deletePrunableHike(
+    transaction: RecordingTransaction,
+    hikeId: string,
+    ownerId: string
+  ): Promise<boolean> {
+    const validatedOwnerId = assertValidAccountId(ownerId);
     const hike = await transaction.getFirstAsync<{ lifecycle: HikeLifecycle }>(
-      "SELECT lifecycle FROM hikes WHERE client_hike_id = ?",
-      hikeId
+      "SELECT lifecycle FROM hikes WHERE client_hike_id = ? AND owner_id = ?",
+      hikeId,
+      validatedOwnerId
     );
     if (!hike || !PRUNABLE_LIFECYCLES.includes(hike.lifecycle)) return false;
 
-    const activeSession = await this.getActiveSession(transaction);
+    const activeSession = await this.getActiveSession(transaction, validatedOwnerId);
     if (activeSession?.hikeId === hikeId) return false;
 
-    await transaction.runAsync("DELETE FROM sync_outbox WHERE hike_id = ?", hikeId);
-    await transaction.runAsync("DELETE FROM observed_points WHERE hike_id = ?", hikeId);
-    await transaction.runAsync("DELETE FROM segment_events WHERE hike_id = ?", hikeId);
-    await transaction.runAsync("DELETE FROM hike_summaries WHERE hike_id = ?", hikeId);
-    await transaction.runAsync("DELETE FROM hikes WHERE client_hike_id = ?", hikeId);
+    const claimedCommand = await transaction.getFirstAsync<{ found: number }>(
+      `SELECT 1 AS found FROM sync_outbox
+       WHERE owner_id = ? AND hike_id = ? AND status = 'processing' LIMIT 1`,
+      validatedOwnerId,
+      hikeId
+    );
+    if (claimedCommand) return false;
+
+    // This owner-scoped lifecycle path is the sole recorder discard boundary.
+    // Succeeded tombstones may be removed here only because the entire local
+    // draft graph is intentionally being discarded; generic queue clear APIs
+    // never receive this capability.
+    await transaction.runAsync(
+      `DELETE FROM sync_point_batch_members
+       WHERE owner_id = ? AND batch_id IN (
+         SELECT batch_id FROM sync_point_batches WHERE owner_id = ? AND hike_id = ?
+       )`,
+      validatedOwnerId,
+      validatedOwnerId,
+      hikeId
+    );
+    await transaction.runAsync(
+      "DELETE FROM sync_point_batches WHERE owner_id = ? AND hike_id = ?",
+      validatedOwnerId,
+      hikeId
+    );
+    await transaction.runAsync(
+      "DELETE FROM sync_outbox WHERE owner_id = ? AND hike_id = ?",
+      validatedOwnerId,
+      hikeId
+    );
+    await transaction.runAsync("DELETE FROM observed_points WHERE owner_id = ? AND hike_id = ?", validatedOwnerId, hikeId);
+    await transaction.runAsync("DELETE FROM segment_events WHERE owner_id = ? AND hike_id = ?", validatedOwnerId, hikeId);
+    await transaction.runAsync("DELETE FROM hike_summaries WHERE owner_id = ? AND hike_id = ?", validatedOwnerId, hikeId);
+    await transaction.runAsync(
+      "DELETE FROM hikes WHERE owner_id = ? AND client_hike_id = ?",
+      validatedOwnerId,
+      hikeId
+    );
     return true;
   }
 }
@@ -1404,16 +1748,16 @@ export class RecordingRepository {
 async function readHikeSnapshot(
   source: Pick<RecordingTransaction, "getFirstAsync" | "getAllAsync">,
   hikeId: string,
-  asOf: string,
-  ownerId?: string
+  ownerId: string,
+  asOf: string
 ): Promise<LocalHikeSnapshot | null> {
-  const ownerClause = ownerId === undefined ? "" : " AND owner_id = ?";
+  const validatedOwnerId = assertValidAccountId(ownerId);
   const hike = await source.getFirstAsync<LocalHikeRow>(
     `SELECT client_hike_id, server_hike_id, owner_id, route_id, lifecycle, title, notes,
       started_at, finished_at, latest_sequence, created_at, updated_at
-     FROM hikes WHERE client_hike_id = ?${ownerClause}`,
+     FROM hikes WHERE client_hike_id = ? AND owner_id = ?`,
     hikeId,
-    ...(ownerId === undefined ? [] : [ownerId])
+    validatedOwnerId
   );
   if (!hike) return null;
 
@@ -1421,17 +1765,21 @@ async function readHikeSnapshot(
     `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
       observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
       accepted, rejection_reason, processing_version
-     FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+     FROM observed_points WHERE owner_id = ? AND hike_id = ? ORDER BY sequence ASC`,
+    validatedOwnerId,
     hikeId
   );
   const eventRows = await source.getAllAsync<LocalSegmentEventRow>(
-    "SELECT event_type, occurred_at FROM segment_events WHERE hike_id = ? ORDER BY occurred_at ASC",
+    `SELECT event_type, occurred_at FROM segment_events
+     WHERE owner_id = ? AND hike_id = ? ORDER BY occurred_at ASC`,
+    validatedOwnerId,
     hikeId
   );
   const summaryRow = await source.getFirstAsync<LocalSummaryRow>(
     `SELECT distance_m, elapsed_time_s, moving_time_s, paused_time_s, elevation_gain_m,
       elevation_loss_m, highest_altitude_m, lowest_altitude_m, point_count, metric_state,
-      metric_version_json, updated_at FROM hike_summaries WHERE hike_id = ?`,
+      metric_version_json, updated_at FROM hike_summaries WHERE owner_id = ? AND hike_id = ?`,
+    validatedOwnerId,
     hikeId
   );
   const points = pointRows.map(toPointDto);
@@ -1456,7 +1804,7 @@ async function readHikeSnapshot(
       schema_version: 1,
       id: hike.server_hike_id,
       client_hike_id: hike.client_hike_id,
-      owner_id: hike.owner_id ?? "local-device",
+      owner_id: hike.owner_id,
       route_id: hike.route_id,
       route_version: null,
       title: hike.title,
@@ -1560,15 +1908,17 @@ function eventOrder(event: LocalSegmentEventRow, fallbackIndex: number): number 
 }
 
 async function insertObservedPointAndOutbox(
-  transaction: Pick<RecordingTransaction, "runAsync">,
+  transaction: RecordingTransaction,
   saved: PersistedObservedPoint
 ): Promise<void> {
+  const ownerId = assertValidAccountId(saved.ownerId);
   await transaction.runAsync(
     `INSERT INTO observed_points (
-      hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
+      owner_id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m, observed_at, received_at,
       horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees, accepted, rejection_reason,
       processing_version, metadata_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ownerId,
     saved.hikeId,
     saved.deviceSessionId,
     saved.sequence,
@@ -1590,17 +1940,18 @@ async function insertObservedPointAndOutbox(
       normalization_error: saved.normalizationError ?? null,
     })
   );
-  await transaction.runAsync(
-    `INSERT INTO sync_outbox (
-      id, hike_id, entity_type, entity_id, operation, payload_json, created_at, updated_at
-    ) VALUES (?, ?, 'point', ?, 'create', ?, ?, ?)`,
-    `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
-    saved.hikeId,
-    createLocalPointId(saved.hikeId, saved.deviceSessionId, saved.sequence),
-    JSON.stringify(saved),
-    saved.receivedAt,
-    saved.receivedAt
-  );
+  await enqueueRecorderCommand(transaction, {
+    id: `${saved.hikeId}:point:${saved.deviceSessionId}:${saved.sequence}`,
+    kind: "recorder_point_create",
+    ownerId,
+    hikeId: saved.hikeId,
+    payload: {
+      ...saved,
+      providerTimestampRaw: saved.providerTimestampRaw ?? null,
+      normalizationError: saved.normalizationError ?? null,
+    },
+    createdAt: saved.receivedAt,
+  });
 }
 
 function updateSessionObservationState(
@@ -1628,15 +1979,49 @@ function updateSessionObservationState(
   }
 }
 
+function activeRecordingSessionKey(ownerId: string): string {
+  return `${ACTIVE_RECORDING_SESSION_KEY_PREFIX}${assertValidAccountId(ownerId)}`;
+}
+
 function pendingCompletionReviewKey(ownerId: string): string {
-  if (!isValidLocalOwnerId(ownerId)) {
+  if (!isValidAccountId(ownerId)) {
     throw new PendingCompletionReviewConflictError("Pending completion review requires an owner.");
   }
   return `${PENDING_COMPLETION_REVIEW_KEY_PREFIX}${ownerId}`;
 }
 
-function isValidLocalOwnerId(ownerId: string): boolean {
-  return ownerId.trim().length > 0 && ownerId.trim() === ownerId && ownerId.length <= 512;
+function parseActiveRecordingSession(value: string, expectedOwnerId: string): ActiveRecordingSession {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value) as unknown;
+  } catch (error) {
+    throw new ActiveRecordingRecoveryConflictError(
+      `The active recording checkpoint is not valid JSON: ${String(error)}`
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ActiveRecordingRecoveryConflictError(
+      "The active recording checkpoint has an invalid runtime shape."
+    );
+  }
+  const session = parsed as Partial<ActiveRecordingSession>;
+  const validIdentity = isValidAccountId(session.ownerId)
+    && session.ownerId === expectedOwnerId
+    && typeof session.hikeId === "string"
+    && session.hikeId.trim().length > 0
+    && session.hikeId.trim() === session.hikeId
+    && typeof session.deviceSessionId === "string"
+    && session.deviceSessionId.trim().length > 0
+    && typeof session.segmentId === "string"
+    && session.segmentId.trim().length > 0
+    && Number.isInteger(session.nextSequence)
+    && Number(session.nextSequence) >= 0;
+  if (!validIdentity || !isValidPendingOperation(session.pendingOperation)) {
+    throw new ActiveRecordingRecoveryConflictError(
+      "The active recording checkpoint has an invalid runtime shape."
+    );
+  }
+  return session as ActiveRecordingSession;
 }
 
 function parsePendingCompletionReview(value: string): PendingCompletionReview {
@@ -1656,10 +2041,7 @@ function parsePendingCompletionReview(value: string): PendingCompletionReview {
     && pending.hikeId.trim().length > 0
     && pending.hikeId.trim() === pending.hikeId
     && pending.hikeId.length <= 128
-    && typeof pending.ownerId === "string"
-    && pending.ownerId.trim().length > 0
-    && pending.ownerId.trim() === pending.ownerId
-    && pending.ownerId.length <= 512
+    && isValidAccountId(pending.ownerId)
     && typeof pending.completedAt === "string"
     && Number.isFinite(Date.parse(pending.completedAt));
   if (!valid) {
@@ -1677,7 +2059,7 @@ async function writeActiveSession(
     "UPDATE local_database_metadata SET value = ?, updated_at = ? WHERE key = ?",
     JSON.stringify(session),
     updatedAt,
-    ACTIVE_RECORDING_SESSION_KEY
+    activeRecordingSessionKey(session.ownerId)
   );
   if (update.changes !== 1) throw new MissingActiveRecordingSessionError();
 }
@@ -1785,13 +2167,16 @@ function summaryUsesCurrentAlgorithms(
 
 async function rebuildMetricAccumulator(
   transaction: Pick<RecordingTransaction, "getAllAsync">,
+  ownerId: string,
   hikeId: string
 ): Promise<MetricAccumulator> {
+  const validatedOwnerId = assertValidAccountId(ownerId);
   const rows = await transaction.getAllAsync<LocalPointRow>(
     `SELECT id, hike_id, device_session_id, sequence, segment_id, latitude, longitude, altitude_m,
       observed_at, received_at, horizontal_accuracy_m, vertical_accuracy_m, speed_m_s, heading_degrees,
       accepted, rejection_reason, processing_version
-     FROM observed_points WHERE hike_id = ? ORDER BY sequence ASC`,
+     FROM observed_points WHERE owner_id = ? AND hike_id = ? ORDER BY sequence ASC`,
+    validatedOwnerId,
     hikeId
   );
   return rows

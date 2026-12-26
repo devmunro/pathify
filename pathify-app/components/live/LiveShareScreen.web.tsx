@@ -1,3 +1,4 @@
+import { isShareId, useLiveViewer } from "@/hooks/useLiveViewer";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import React from "react";
@@ -7,12 +8,10 @@ import { Ionicons } from "@expo/vector-icons";
 import MapLibreMap, { Layer, MapRef, Marker, NavigationControl, Source } from "react-map-gl/maplibre";
 import type { LngLatBoundsLike } from "maplibre-gl";
 import { THEME } from "../../constants/Theme";
-import { PathifyError } from "../../utils/api";
 import { transformPath } from "../../utils/geo";
-import type { LiveSession } from "../../types/domain";
 
 const MAP_STYLE = "https://demotiles.maplibre.org/style.json";
-const API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim() || "";
+
 
 function getBounds(points: number[][]): LngLatBoundsLike | null {
   if (points.length === 0) return null;
@@ -35,71 +34,24 @@ function getBounds(points: number[][]): LngLatBoundsLike | null {
   ] as LngLatBoundsLike;
 }
 
-async function fetchPublicLiveShare(shareId: string): Promise<LiveSession> {
-  if (!API_BASE) {
-    throw new PathifyError("Missing public API URL for live share.", 0, "CONFIG");
-  }
-
-  const response = await fetch(`${API_BASE}/hike/live/${shareId}`, {
-    headers: { "Content-Type": "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new PathifyError("Live hike not found", response.status, response.status === 404 ? "SERVER" : "NETWORK");
-  }
-
-  return (await response.json()) as LiveSession;
-}
-
-async function postPublicCheer(shareId: string): Promise<{ status: string; cheer_count: number }> {
-  if (!API_BASE) {
-    throw new PathifyError("Missing public API URL for live share.", 0, "CONFIG");
-  }
-
-  const response = await fetch(`${API_BASE}/hike/live/${shareId}/cheer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-
-  if (!response.ok) {
-    throw new PathifyError("Unable to send cheer", response.status, response.status === 429 ? "SERVER" : "NETWORK");
-  }
-
-  return (await response.json()) as { status: string; cheer_count: number };
-}
-
 export default function LiveShareScreenWeb() {
   const { shareId } = useLocalSearchParams();
-  const [liveSession, setLiveSession] = React.useState<LiveSession | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
-  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  // Static exports have a placeholder ID until the browser resolves the URL.
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => setMounted(true), []);
+  if (!mounted) {
+    return <View style={styles.centered}><ActivityIndicator accessibilityLabel="Loading hike" /></View>;
+  }
+  if (!isShareId(shareId)) {
+    return <View style={styles.centered}><Text style={styles.title}>Invalid hike link</Text></View>;
+  }
+  return <LiveViewer key={shareId} shareId={shareId} />;
+}
+
+function LiveViewer({ shareId }: { shareId: string }) {
+  const { sending, feedback, liveSession, loading, refreshing, errorMessage, closed,
+    handleRefresh, handleCheer, status, fixTime } = useLiveViewer(shareId);
   const mapRef = React.useRef<MapRef>(null);
-
-  const loadSession = React.useCallback(async () => {
-    if (!shareId || typeof shareId !== "string") return;
-    try {
-      const session = await fetchPublicLiveShare(shareId);
-      setLiveSession(session);
-      setErrorMessage(null);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to load live hike");
-      setLiveSession(null);
-    }
-  }, [shareId]);
-
-  React.useEffect(() => {
-    void loadSession().finally(() => setLoading(false));
-  }, [loadSession]);
-
-  React.useEffect(() => {
-    if (!shareId || typeof shareId !== "string") return;
-    const intervalId = setInterval(() => {
-      void loadSession();
-    }, 8000);
-    return () => clearInterval(intervalId);
-  }, [loadSession, shareId]);
 
   const plannedRoute = React.useMemo(() => transformPath(liveSession?.planned_route ?? []), [liveSession?.planned_route]);
   const livePath = React.useMemo(() => transformPath(liveSession?.path ?? []), [liveSession?.path]);
@@ -139,22 +91,6 @@ export default function LiveShareScreenWeb() {
     [livePath]
   );
 
-  const handleCheer = async () => {
-    if (!shareId || typeof shareId !== "string") return;
-    const response = await postPublicCheer(shareId);
-    setLiveSession((session) => (session ? { ...session, cheer_count: response.cheer_count } : session));
-  };
-
-
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    try {
-      await loadSession();
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
   if (loading) {
     return (
       <View style={[styles.container, styles.centered]}>
@@ -166,7 +102,7 @@ export default function LiveShareScreenWeb() {
   if (!liveSession) {
     return (
       <View style={[styles.container, styles.centered]}>
-        <Text style={styles.title}>Live hike not found</Text>
+        <Text style={styles.title}>{closed ? "Sharing finished" : "Waiting for updates"}</Text>
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
       </View>
     );
@@ -178,10 +114,12 @@ export default function LiveShareScreenWeb() {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} tintColor={THEME.primary} />}
     >
-      <Text style={styles.kicker}>{liveSession.is_live ? "LIVE HIKE" : "HIKE ENDED"}</Text>
+      <Text style={styles.kicker}>{status}</Text>
       <Text style={styles.title}>{liveSession.title}</Text>
 
-      <View style={styles.mapShell}>
+      {errorMessage && <Text accessibilityLiveRegion="polite" style={styles.errorText}>{errorMessage}</Text>}
+      {Number.isFinite(fixTime) && <Text>Last GPS update {new Date(fixTime).toLocaleString()}</Text>}
+      {(latestPoint || plannedRoute.length > 1) && <View style={styles.mapShell}>
         <MapLibreMap
           ref={mapRef}
           initialViewState={{
@@ -231,7 +169,7 @@ export default function LiveShareScreenWeb() {
             </Marker>
           )}
         </MapLibreMap>
-      </View>
+      </View>}
 
       <View style={styles.statsRow}>
         <View style={styles.statCard}>
@@ -248,10 +186,19 @@ export default function LiveShareScreenWeb() {
         </View>
       </View>
 
-      <TouchableOpacity style={styles.cheerButton} onPress={() => void handleCheer()}>
+      {closed ? (
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>SHARING ENDED</Text>
+          <Text>{liveSession.ended_at ? new Date(liveSession.ended_at).toLocaleString() : "Finished"}</Text>
+          <Text>Location and route hidden</Text>
+        </View>
+      ) : <>
+      <Text accessibilityLiveRegion="polite">{feedback}</Text>
+      <TouchableOpacity accessibilityRole="button" disabled={sending || !!errorMessage} style={[styles.cheerButton, (sending || !!errorMessage) && { opacity: 0.6 }]} onPress={() => void handleCheer()}>
         <Ionicons name="megaphone-outline" size={18} color={THEME.on_primary} />
-        <Text style={styles.cheerButtonText}>Send Cheer</Text>
+        <Text style={styles.cheerButtonText}>{sending ? "Sending…" : "Send Cheer"}</Text>
       </TouchableOpacity>
+      </>}
     </ScrollView>
   );
 }

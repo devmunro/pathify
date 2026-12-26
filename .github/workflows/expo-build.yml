@@ -26,7 +26,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # The route persistence integration test exercises real node:sqlite.
+          node-version: 24
           cache: npm
           cache-dependency-path: pathify-app/package-lock.json
 
@@ -134,6 +135,7 @@ jobs:
         working-directory: pathify-app
         run: eas build --platform android --profile production --local --non-interactive
         env:
+          EXPO_PUBLIC_SHARE_BASE_URL: ${{ vars.PUBLIC_SHARE_BASE_URL || secrets.EXPO_PUBLIC_API_URL }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN: ${{ secrets.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN }}
           EXPO_PUBLIC_API_URL: ${{ secrets.EXPO_PUBLIC_API_URL }}

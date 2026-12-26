@@ -1,3 +1,4 @@
+import { isShareId, useLiveViewer } from "@/hooks/useLiveViewer";
 import React from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
@@ -6,56 +7,24 @@ import { Ionicons } from "@expo/vector-icons";
 import { GuidedRouteLayer } from "../map/GuidedRouteLayer";
 import { MapViewLayer } from "../map/MapViewLayer";
 import { THEME } from "../../constants/Theme";
-import { api } from "../../utils/api";
 import { transformPath } from "../../utils/geo";
-import type { LiveSession } from "../../types/domain";
-
-const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
-Mapbox.setAccessToken(MAPBOX_TOKEN);
 
 export default function LiveShareScreenNative() {
   const { shareId } = useLocalSearchParams();
-  const [liveSession, setLiveSession] = React.useState<LiveSession | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
+  if (!isShareId(shareId)) {
+    return <View style={styles.centered}><Text style={styles.title}>Invalid hike link</Text></View>;
+  }
+  return <LiveViewer key={shareId} shareId={shareId} />;
+}
+
+function LiveViewer({ shareId }: { shareId: string }) {
+  const { sending, feedback, liveSession, loading, refreshing, errorMessage, closed,
+    handleRefresh, handleCheer, status, fixTime } = useLiveViewer(shareId);
   const cameraRef = React.useRef<Camera>(null);
-
-  const loadSession = React.useCallback(async () => {
-    if (!shareId || typeof shareId !== "string") return;
-    const session = await api.hikes.getLiveShare(shareId);
-    setLiveSession(session);
-  }, [shareId]);
-
-  React.useEffect(() => {
-    void loadSession().finally(() => setLoading(false));
-  }, [loadSession]);
-
-  React.useEffect(() => {
-    if (!shareId || typeof shareId !== "string") return;
-    const intervalId = setInterval(() => {
-      void loadSession();
-    }, 8000);
-    return () => clearInterval(intervalId);
-  }, [loadSession, shareId]);
 
   const plannedRoute = transformPath(liveSession?.planned_route ?? []);
   const livePath = transformPath(liveSession?.path ?? []);
   const latestPoint = livePath.length > 0 ? livePath[livePath.length - 1] : null;
-
-  const handleCheer = async () => {
-    if (!shareId || typeof shareId !== "string") return;
-    const response = await api.hikes.cheerLiveShare(shareId);
-    setLiveSession((session) => (session ? { ...session, cheer_count: response.cheer_count } : session));
-  };
-
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    try {
-      await loadSession();
-    } finally {
-      setRefreshing(false);
-    }
-  };
 
   if (loading) {
     return (
@@ -68,7 +37,8 @@ export default function LiveShareScreenNative() {
   if (!liveSession) {
     return (
       <View style={[styles.container, styles.centered]}>
-        <Text style={styles.title}>Live hike not found</Text>
+        <Text style={styles.title}>{closed ? "Sharing finished" : "Waiting for updates"}</Text>
+        {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
       </View>
     );
   }
@@ -79,11 +49,20 @@ export default function LiveShareScreenNative() {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} tintColor={THEME.primary} />}
     >
-      <Text style={styles.kicker}>{liveSession.is_live ? "LIVE HIKE" : "HIKE ENDED"}</Text>
+      <Text style={styles.kicker}>{status}</Text>
       <Text style={styles.title}>{liveSession.title}</Text>
 
-      <View style={styles.mapShell}>
-        <MapView style={styles.map} styleURL={Mapbox.StyleURL.Outdoors} logoEnabled={false} attributionEnabled={false}>
+      {errorMessage && <Text accessibilityLiveRegion="polite" style={styles.errorText}>{errorMessage}</Text>}
+      {Number.isFinite(fixTime) && <Text>Last GPS update {new Date(fixTime).toLocaleString()}</Text>}
+      {(latestPoint || plannedRoute.length > 1) && <View style={styles.mapShell}>
+        <MapView
+          style={styles.map}
+          styleURL={Mapbox.StyleURL.Outdoors}
+          logoEnabled={true}
+          logoPosition={{ top: 8, left: 8 }}
+          attributionEnabled={true}
+          attributionPosition={{ top: 8, right: 8 }}
+        >
           <Camera
             ref={cameraRef}
             defaultSettings={{
@@ -121,7 +100,7 @@ export default function LiveShareScreenNative() {
             </ShapeSource>
           ) : null}
         </MapView>
-      </View>
+      </View>}
 
       <View style={styles.statsRow}>
         <View style={styles.statCard}>
@@ -138,15 +117,25 @@ export default function LiveShareScreenNative() {
         </View>
       </View>
 
-      <TouchableOpacity style={styles.cheerButton} onPress={() => void handleCheer()}>
+      {closed ? (
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>SHARING ENDED</Text>
+          <Text>{liveSession.ended_at ? new Date(liveSession.ended_at).toLocaleString() : "Finished"}</Text>
+          <Text>Location and route hidden</Text>
+        </View>
+      ) : <>
+      <Text accessibilityLiveRegion="polite">{feedback}</Text>
+      <TouchableOpacity accessibilityRole="button" disabled={sending || !!errorMessage} style={[styles.cheerButton, (sending || !!errorMessage) && { opacity: 0.6 }]} onPress={() => void handleCheer()}>
         <Ionicons name="megaphone-outline" size={18} color={THEME.on_primary} />
-        <Text style={styles.cheerButtonText}>Send Cheer</Text>
+        <Text style={styles.cheerButtonText}>{sending ? "Sending…" : "Send Cheer"}</Text>
       </TouchableOpacity>
+      </>}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  errorText: { color: THEME.error, paddingVertical: 8 },
   container: { flex: 1, backgroundColor: THEME.surface },
   centered: { justifyContent: "center", alignItems: "center" },
   content: { padding: 20, paddingBottom: 60 },

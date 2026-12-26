@@ -3,10 +3,14 @@ import { Animated, StyleSheet } from "react-native";
 import { render } from "@testing-library/react-native";
 
 import { MapControls } from "@/components/map/MapControls";
+import { UnitPreferencesContext } from "@/context/UnitPreferencesContext";
 import type { RecordingState } from "@/types/recordingState";
+import { createUnitFormatter } from "@/utils/unitFormatting";
 
 jest.mock("@expo/vector-icons", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const ReactModule = require("react");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { Text } = require("react-native");
   return { Ionicons: ({ name }: { name: string }) => ReactModule.createElement(Text, null, name) };
 });
@@ -51,6 +55,10 @@ function props(overrides: Record<string, unknown> = {}) {
     setIsPlanning: jest.fn(),
     isSnapToPath: true,
     setIsSnapToPath: jest.fn(),
+    routePlanningState: "idle" as const,
+    routePlanningMessage: "Tap a start and end point to calculate a walking route.",
+    isRouting: false,
+    canSaveRoute: false,
     showStatsBox: true,
     setShowStatsBox: jest.fn(),
     mapBearing: 0,
@@ -66,13 +74,17 @@ function props(overrides: Record<string, unknown> = {}) {
     undoPlanning: jest.fn(),
     onSaveRoute: jest.fn(),
     onCancelPlanning: jest.fn(),
-    planningStats: { dist: 0, time: "0:00" },
+    planningStats: { dist: 0, time: "0m", durationMinutes: 0 },
     currentDistance: 0,
     elapsedTime: 0,
-    formatTime: () => "00:00",
     status: { label: "RECORDING", color: "#00ff00" },
     guidedRoute: null,
     setGuidedRoute: jest.fn(),
+    canStartGuidedRoute: false,
+    guidedRouteUnavailableReason: "No valid guided route is loaded.",
+    guidanceStatus: "unknown" as const,
+    guidanceStatusReason: "Trail position is unknown until a reliable GPS fix is available.",
+    shouldOfferRejoin: false,
     onToggleLiveShare: jest.fn(),
     isLiveSharing: false,
     elevationData: [],
@@ -149,7 +161,7 @@ describe("MapControls recorder accessibility", () => {
     });
     expect(StyleSheet.flatten(screen.getByTestId("recording-operational-status").props.style)).toMatchObject({
       top: 88,
-      bottom: 212,
+      bottom: 284,
     });
   });
 
@@ -161,7 +173,9 @@ describe("MapControls recorder accessibility", () => {
     const screen = render(<MapControls {...props({
       guidedRoute: [[-2, 54], [-1.99, 54.01]],
       guidedDistanceToRouteM: 42,
-      isOffRoute: true,
+      guidanceStatus: "off_route",
+      guidanceStatusReason: "About 42 m from the expected trail corridor. No reroute has been calculated.",
+      shouldOfferRejoin: true,
       recenterGuidedRoute: jest.fn(),
       recordingState,
       gpsTelemetry: {
@@ -174,11 +188,15 @@ describe("MapControls recorder accessibility", () => {
     })} />);
 
     const bounds = StyleSheet.flatten(screen.getByTestId("recording-operational-status").props.style);
-    expect(bounds).toMatchObject({ top: 88, bottom: 334 });
-    expect(568 - Number(bounds.top) - Number(bounds.bottom)).toBe(146);
+    expect(bounds).toMatchObject({ top: 88, bottom: 368 });
+    expect(568 - Number(bounds.top) - Number(bounds.bottom)).toBe(112);
     expect(StyleSheet.flatten(screen.getByTestId("recording-operational-secondary-grid").props.style))
       .toMatchObject({ flexDirection: "row", flexWrap: "wrap", gap: 6 });
     expect(screen.getByTestId("recording-operational-background")).toBeTruthy();
+    expect(screen.getByLabelText(
+      "Guidance status: Off Trail. About 42 m from the expected trail corridor. No reroute has been calculated."
+    )).toBeTruthy();
+    expect(screen.getByLabelText("Show route rejoin context")).toBeTruthy();
   });
 
   it("disables recording and planning actions while recorder state is unresolved", () => {
@@ -193,5 +211,76 @@ describe("MapControls recorder accessibility", () => {
     expect(screen.getByLabelText("Restoring Recorder").props.accessibilityState).toEqual({ disabled: true });
     expect(screen.getByLabelText("Restoring Recorder; route planning unavailable").props.accessibilityState)
       .toEqual({ disabled: true });
+  });
+
+  it("labels direct geometry as unrouted and exposes why save is unavailable", () => {
+    const message = "Direct, unrouted line—may cross unsafe or inaccessible ground. Preview only.";
+    const screen = render(<MapControls {...props({
+      isRecording: false,
+      isPlanning: true,
+      isSnapToPath: false,
+      routePlanningState: "direct_unrouted",
+      routePlanningMessage: message,
+      canSaveRoute: false,
+      status: { label: "PLANNING", color: "#444" },
+      recordingState: { ...baseState, lifecycle: "idle" },
+    })} />);
+
+    expect(screen.getByText("DIRECT / UNROUTED")).toBeTruthy();
+    expect(screen.getByTestId("route-planning-message").props.children).toBe(message);
+    const save = screen.getByLabelText("Save planned route unavailable");
+    expect(save.props.accessibilityState).toEqual({ disabled: true });
+    expect(save.props.accessibilityHint).toBe(message);
+  });
+
+  it("exposes why invalid guided geometry cannot start", () => {
+    const reason = "Add at least two distinct route points.";
+    const screen = render(<MapControls {...props({
+      isRecording: false,
+      guidedRoute: [[0, 0]],
+      canStartGuidedRoute: false,
+      guidedRouteUnavailableReason: reason,
+      status: { label: "GUIDED TOUR", color: "#444" },
+      recordingState: { ...baseState, lifecycle: "idle" },
+    })} />);
+
+    const start = screen.getByLabelText("Start guided hike unavailable");
+    expect(start.props.accessibilityState).toEqual({ disabled: true });
+    expect(start.props.accessibilityHint).toBe(reason);
+  });
+
+  it("reports poor-accuracy guidance as unknown without offering a rejoin action", () => {
+    const reason = "Trail position is unknown because GPS accuracy is about 60 m.";
+    const screen = render(<MapControls {...props({
+      guidedRoute: [[0, 0], [0.01, 0]],
+      guidanceStatus: "unknown",
+      guidanceStatusReason: reason,
+      shouldOfferRejoin: false,
+    })} />);
+
+    expect(screen.getByLabelText(`Guidance status: Trail Position Unknown. ${reason}`)).toBeTruthy();
+    expect(screen.queryByLabelText("Show route rejoin context")).toBeNull();
+  });
+
+  it("uses the owner's unit preference for route guidance distances", () => {
+    const formatter = createUnitFormatter({ unitSystem: "imperial", locale: "en-GB" });
+    const screen = render(
+      <UnitPreferencesContext.Provider value={{
+        ownerId: "owner-1",
+        unitSystem: "imperial",
+        locale: "en-GB",
+        formatter,
+        setUnitSystem: async () => undefined,
+      }}>
+        <MapControls {...props({
+          guidedRoute: [[0, 0], [0.01, 0]],
+          guidedRemainingDistanceKm: 1.609344,
+          guidedDistanceToRouteM: 30,
+        })} />
+      </UnitPreferencesContext.Provider>
+    );
+
+    expect(screen.getByText("1.00 mi")).toBeTruthy();
+    expect(screen.getByText("98 ft")).toBeTruthy();
   });
 });

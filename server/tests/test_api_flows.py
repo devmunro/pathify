@@ -117,8 +117,12 @@ class FakeCollection:
                 return SimpleNamespace(deleted_count=1)
         return SimpleNamespace(deleted_count=0)
 
-    def find(self, query=None):
+    def find(self, query=None, projection=None):
         query = query or {}
+        if "$or" in query:
+            docs = [doc for doc in self.docs.values() if doc.get("user_id") == query["user_id"]
+                    and not doc.get("deleted_at") and (not doc.get("client_hike_id") or doc.get("end_time") or doc.get("path"))]
+            return FakeCursor(docs)
         docs = [doc for doc in self.docs.values() if self._matches(doc, query)]
         return FakeCursor(docs)
 
@@ -218,6 +222,7 @@ class ApiFlowTests(unittest.TestCase):
         created = self.run_async(
             create_hike(
                 HikeCreate(
+                    client_hike_id="4a494439-47c2-43c9-82ce-61dba5999b36",
                     title="Morning Circuit",
                     start_time=datetime(2026, 4, 2, 9, 0, tzinfo=timezone.utc),
                     path=[

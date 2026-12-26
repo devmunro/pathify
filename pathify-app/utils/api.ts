@@ -1,25 +1,28 @@
+import { eraseSyncedRecording, deviceHistory, historyItem, type HistoryEntry, type HistoryPage } from "./hikeHistory";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { syncManager } from "./syncManager";
 import { logger } from "./logger";
 import {
-  clearStoredSession,
-  getStoredToken,
-  PRIVATE_CACHE_KEY_PREFIX,
+  readStoredSession,
   persistSession,
   persistUser,
 } from "./authStorage";
+import { terminateStoredAccountSession } from "./accountLogout";
+import { privateCacheKey } from "./accountNamespace";
+import {
+  listOfflineApiMutations,
+} from "./offlineMutationQueue";
 import type {
   ActivityFeed,
   ActivityItem,
   HikeSummary,
   LiveSession,
   LiveSessionStartResponse,
-  QueuedMutationResult,
   RoutePoint,
   StoredUser,
   UserProfile,
+  UnitSystem,
 } from "@/types/domain";
-import type { SyncRequestBody } from "./syncManager";
+import type { SyncRequestBody } from "./syncQueueTypes";
 
 /**
  * Custom error class for Pathify API errors.
@@ -28,10 +31,16 @@ export class PathifyError extends Error {
   constructor(
     public message: string,
     public status?: number,
-    public type: "NETWORK" | "AUTH" | "SERVER" | "CONFIG" | "UNKNOWN" = "UNKNOWN"
+    public type: "NETWORK" | "AUTH" | "ACCOUNT_CHANGED" | "SERVER" | "CONFIG" | "UNKNOWN" = "UNKNOWN"
   ) {
     super(message);
     this.name = "PathifyError";
+  }
+}
+export class AccountChangedError extends PathifyError {
+  constructor() {
+    super("The authenticated account changed while the request was in progress.", 409, "ACCOUNT_CHANGED");
+    this.name = "AccountChangedError";
   }
 }
 
@@ -40,7 +49,7 @@ export const PUBLIC_SHARE_BASE_URL =
   process.env.EXPO_PUBLIC_SHARE_BASE_URL?.trim().replace(/\/$/, "") || "";
 logger.info("API client initialized", { baseUrl: API_BASE || "missing" });
 
-const getApiBase = () => {
+export const getApiBase = () => {
   if (!API_BASE) {
     throw new PathifyError(
       "The app is missing a production API URL. Please rebuild with a valid backend configuration.",
@@ -52,15 +61,23 @@ const getApiBase = () => {
   return API_BASE;
 };
 
-/**
- * Retrieves authentication headers from secure storage.
- * @returns Headers object with Content-Type and Authorization token if available.
- */
-const getHeaders = async () => {
-  const token = await getStoredToken();
+const getRequestContext = async (expectedOwnerId?: string | null) => {
+  const session = await readStoredSession();
+  const ownerId = session.user?.id ?? null;
+
+  if (
+    expectedOwnerId !== undefined
+    && (!session.token || ownerId !== expectedOwnerId)
+  ) {
+    throw new AccountChangedError();
+  }
+
   return {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ownerId,
+    headers: {
+      "Content-Type": "application/json",
+      ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    },
   };
 };
 
@@ -68,8 +85,14 @@ const PUBLIC_CACHE_PREFIX = "pathify_cache_";
 const CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours
 const PRIVATE_CACHE_TTL = 1000 * 60 * 15; // 15 minutes
 
-const getCacheKey = (endpoint: string, isPrivate: boolean) =>
-  `${isPrivate ? PRIVATE_CACHE_KEY_PREFIX : PUBLIC_CACHE_PREFIX}${endpoint}`;
+const getCacheKey = (
+  endpoint: string,
+  isPrivate: boolean,
+  ownerId: string | null
+): string | null => {
+  if (!isPrivate) return `${PUBLIC_CACHE_PREFIX}${endpoint}`;
+  return ownerId ? privateCacheKey(ownerId, endpoint) : null;
+};
 
 const isPrivateEndpoint = (endpoint: string) =>
   endpoint.startsWith("/users/") ||
@@ -78,9 +101,23 @@ const isPrivateEndpoint = (endpoint: string) =>
   endpoint.startsWith("/hike/user-planned") ||
   endpoint.startsWith("/hike/activity");
 
-const getCachedData = async <T>(endpoint: string, isPrivate: boolean): Promise<T | null> => {
+const assertAuthenticatedOwnerCurrent = async (
+  ownerId: string | null
+): Promise<void> => {
+  if (!ownerId) return;
+  await getRequestContext(ownerId);
+};
+
+const assertPrivateOwnerCurrent = async (isPrivate: boolean, ownerId: string | null) => {
+  if (!isPrivate) return;
+  await assertAuthenticatedOwnerCurrent(ownerId);
+};
+
+const getCachedData = async <T>(endpoint: string, isPrivate: boolean, ownerId: string | null): Promise<T | null> => {
   try {
-    const cached = await AsyncStorage.getItem(getCacheKey(endpoint, isPrivate));
+    const key = getCacheKey(endpoint, isPrivate, ownerId);
+    if (!key) return null;
+    const cached = await AsyncStorage.getItem(key);
     if (!cached) return null;
     const { data, timestamp } = JSON.parse(cached);
     const ttl = isPrivate ? PRIVATE_CACHE_TTL : CACHE_TTL;
@@ -94,10 +131,12 @@ const getCachedData = async <T>(endpoint: string, isPrivate: boolean): Promise<T
   }
 };
 
-const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean) => {
+const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean, ownerId: string | null) => {
+  const key = getCacheKey(endpoint, isPrivate, ownerId);
+  if (!key) return;
   try {
     await AsyncStorage.setItem(
-      getCacheKey(endpoint, isPrivate),
+      key,
       JSON.stringify({ data, timestamp: Date.now() })
     );
   } catch (e) {
@@ -110,9 +149,24 @@ const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean) =
  * Centralized utility for handling authentication, hike data, and user profiles.
  */
 export const api = {
+  async listShares(owner: string) {
+    const { headers } = await getRequestContext(owner);
+    const response = await fetch(getApiBase() + "/hike/shares", { headers, cache: "no-store" });
+    if (!response.ok) throw new Error("Could not fetch shared hikes");
+    const links = await response.json();
+    await assertAuthenticatedOwnerCurrent(owner);
+    return links as { share_id: string; title: string; start_time: string; is_live: boolean }[];
+  },
   cache: {
-    get: async <T>(endpoint: string): Promise<T | null> =>
-      getCachedData<T>(endpoint, isPrivateEndpoint(endpoint)),
+    get: async <T>(endpoint: string): Promise<T | null> => {
+      const privateEndpoint = isPrivateEndpoint(endpoint);
+      const { ownerId, headers } = await getRequestContext();
+      const canReadPrivate = Boolean(ownerId && headers.Authorization);
+      if (privateEndpoint && !canReadPrivate) return null;
+      const cached = await getCachedData<T>(endpoint, privateEndpoint, ownerId);
+      await assertPrivateOwnerCurrent(privateEndpoint, ownerId);
+      return cached;
+    },
   },
   auth: {
     loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
@@ -125,8 +179,7 @@ export const api = {
           body: JSON.stringify({ id_token }),
         });
         if (!response.ok) {
-          const text = await response.text();
-          logger.warn("Google login request failed", { status: response.status, body: text });
+          logger.warn("Google login request failed", { status: response.status });
           throw new Error("Login failed");
         }
         const data = await response.json();
@@ -170,7 +223,7 @@ export const api = {
     },
     logout: async () => {
       logger.debug("Clearing local auth session");
-      await clearStoredSession();
+      await terminateStoredAccountSession();
     },
     validateSession: async (): Promise<UserProfile> => {
       const user = await api.users.me();
@@ -183,11 +236,12 @@ export const api = {
   /**
    * Generic GET request.
    */
-  get: async <T>(endpoint: string): Promise<{ data: T; fromCache: boolean }> => {
+  get: async <T>(endpoint: string, expectedOwnerId?: string | null): Promise<{ data: T; fromCache: boolean }> => {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("GET request", { url });
-    const headers = await getHeaders();
-    const isPrivate = Boolean(headers.Authorization) && isPrivateEndpoint(endpoint);
+    const { headers, ownerId } = await getRequestContext(expectedOwnerId);
+    const privateEndpoint = isPrivateEndpoint(endpoint);
+    const isPrivate = privateEndpoint && Boolean(headers.Authorization) && Boolean(ownerId);
     
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -201,11 +255,20 @@ export const api = {
         throw new PathifyError(`Failed to fetch ${endpoint}`, response.status, errorType);
       }
       const data = (await response.json()) as T;
-      await setCachedData(endpoint, data, isPrivate);
+      await assertPrivateOwnerCurrent(isPrivate, ownerId);
+      if (!privateEndpoint || isPrivate) {
+        await setCachedData(endpoint, data, isPrivate, ownerId);
+      }
+      await assertPrivateOwnerCurrent(isPrivate, ownerId);
       return { data, fromCache: false };
     } catch (err) {
       clearTimeout(timeoutId);
-      const cached = await getCachedData<T>(endpoint, isPrivate);
+      await assertPrivateOwnerCurrent(isPrivate, ownerId);
+      if (err instanceof PathifyError && err.type !== "NETWORK") throw err;
+      const cached = privateEndpoint && !isPrivate
+        ? null
+        : await getCachedData<T>(endpoint, isPrivate, ownerId);
+      await assertPrivateOwnerCurrent(isPrivate, ownerId);
       if (cached) {
         return { data: cached, fromCache: true };
       }
@@ -217,12 +280,13 @@ export const api = {
 
   /**
    * Generic POST request.
-   * @param skipQueue If true, will not queue for offline sync on failure.
+   * Generic mutations fail closed while offline. Endpoint-specific replay is
+   * enabled only after that endpoint has an explicit idempotency protocol.
    */
-  post: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+  post: async <T>(endpoint: string, body: SyncRequestBody, _skipQueue: boolean = false, expectedOwnerId?: string | null): Promise<T> => {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("POST request", { url });
-    const headers = await getHeaders();
+    const { headers, ownerId } = await getRequestContext(expectedOwnerId);
     try {
       const response = await fetch(url, {
         method: "POST",
@@ -234,13 +298,11 @@ export const api = {
         logger.warn("POST request failed", { endpoint, status: response.status, body: text });
         throw new PathifyError(`Failed to post to ${endpoint}`, response.status, "SERVER");
       }
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      await assertAuthenticatedOwnerCurrent(ownerId);
+      return data;
     } catch (err) {
-      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
-        await syncManager.queueRequest(endpoint, "POST", body);
-        logger.warn("POST request queued for later sync", { endpoint });
-        return { queued: true };
-      }
+      await assertAuthenticatedOwnerCurrent(ownerId);
       if (err instanceof PathifyError) throw err;
       logger.error("POST network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
@@ -249,12 +311,12 @@ export const api = {
 
   /**
    * Generic PATCH request.
-   * @param skipQueue If true, will not queue for offline sync on failure.
+   * Generic mutations fail closed while offline.
    */
-  patch: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+  patch: async <T>(endpoint: string, body: SyncRequestBody, _skipQueue: boolean = false, expectedOwnerId?: string | null): Promise<T> => {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("PATCH request", { url });
-    const headers = await getHeaders();
+    const { headers, ownerId } = await getRequestContext(expectedOwnerId);
     try {
       const response = await fetch(url, {
         method: "PATCH",
@@ -267,13 +329,11 @@ export const api = {
         const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
         throw new PathifyError(`Failed to patch ${endpoint}`, response.status, errorType);
       }
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      await assertAuthenticatedOwnerCurrent(ownerId);
+      return data;
     } catch (err) {
-      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
-        await syncManager.queueRequest(endpoint, "PATCH", body);
-        logger.warn("PATCH request queued for later sync", { endpoint });
-        return { queued: true };
-      }
+      await assertAuthenticatedOwnerCurrent(ownerId);
       if (err instanceof PathifyError) throw err;
       logger.error("PATCH network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
@@ -282,12 +342,12 @@ export const api = {
 
   /**
    * Generic PUT request.
-   * @param skipQueue If true, will not queue for offline sync on failure.
+   * Generic mutations fail closed while offline.
    */
-  put: async <T>(endpoint: string, body: SyncRequestBody, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+  put: async <T>(endpoint: string, body: SyncRequestBody, _skipQueue: boolean = false, expectedOwnerId?: string | null): Promise<T> => {
     const url = `${getApiBase()}${endpoint}`;
     logger.debug("PUT request", { url });
-    const headers = await getHeaders();
+    const { headers, ownerId } = await getRequestContext(expectedOwnerId);
     try {
       const response = await fetch(url, {
         method: "PUT",
@@ -300,13 +360,11 @@ export const api = {
         const errorType = response.status === 401 || response.status === 403 ? "AUTH" : "SERVER";
         throw new PathifyError(`Failed to update ${endpoint}`, response.status, errorType);
       }
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      await assertAuthenticatedOwnerCurrent(ownerId);
+      return data;
     } catch (err) {
-      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
-        await syncManager.queueRequest(endpoint, "PUT", body);
-        logger.warn("PUT request queued for later sync", { endpoint });
-        return { queued: true };
-      }
+      await assertAuthenticatedOwnerCurrent(ownerId);
       if (err instanceof PathifyError) throw err;
       logger.error("PUT network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
@@ -315,11 +373,11 @@ export const api = {
 
   /**
    * Generic DELETE request.
-   * @param skipQueue If true, will not queue for offline sync on failure.
+   * Generic mutations fail closed while offline.
    */
-  delete: async <T>(endpoint: string, skipQueue: boolean = false): Promise<T | QueuedMutationResult> => {
+  delete: async <T>(endpoint: string, _skipQueue: boolean = false, expectedOwnerId?: string | null): Promise<T> => {
     const url = `${getApiBase()}${endpoint}`;
-    const headers = await getHeaders();
+    const { headers, ownerId } = await getRequestContext(expectedOwnerId);
     logger.debug("DELETE request", { url });
     try {
       const response = await fetch(url, {
@@ -331,13 +389,11 @@ export const api = {
         logger.warn("DELETE request failed", { endpoint, status: response.status, body: text });
         throw new PathifyError(`Failed to delete from ${endpoint}`, response.status, "SERVER");
       }
-      return (await response.json()) as T;
+      const data = (await response.json()) as T;
+      await assertAuthenticatedOwnerCurrent(ownerId);
+      return data;
     } catch (err) {
-      if (!skipQueue && ((err instanceof PathifyError && err.type === "NETWORK") || !(err instanceof PathifyError))) {
-        await syncManager.queueRequest(endpoint, "DELETE", {});
-        logger.warn("DELETE request queued for later sync", { endpoint });
-        return { queued: true };
-      }
+      await assertAuthenticatedOwnerCurrent(ownerId);
       if (err instanceof PathifyError) throw err;
       logger.error("DELETE network error", { endpoint, error: err });
       throw new PathifyError("Offline. Check your connection.", 0, "NETWORK");
@@ -348,16 +404,41 @@ export const api = {
     /**
      * Fetch all available hikes.
      */
-    getAll: async () => {
-      logger.debug("Fetching all hikes");
-      const { data } = await api.get<HikeSummary[]>("/hike/hikes");
-      return data;
+    deleteCompleted: async (owner: string, id: string) => {
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw new Error("Invalid recording ID");
+      const result = await api.delete<{deleted: boolean}>("/hike/hikes/" + id, true, owner);
+      if (result.deleted !== true) throw new Error("Deletion was not confirmed");
+      const keys = await AsyncStorage.getAllKeys();
+      const prefixes = ["/hike/hikes", "/hike/detail/", "/hike/activity", "/users/stats"]
+        .map(endpoint => privateCacheKey(owner, endpoint));
+      const stale = keys.filter(key => prefixes.some(prefix => key.startsWith(prefix)));
+      if (stale.length) await AsyncStorage.multiRemove(stale);
+      await eraseSyncedRecording(owner, id);
+    },
+    getAll: async (cursor?: string) => {
+      const endpoint = cursor ? "/hike/hikes?cursor=" + encodeURIComponent(cursor) : "/hike/hikes";
+      const { data } = await api.get<HistoryPage>(endpoint);
+      return { ...data, items: data.items.map(historyItem) };
     },
     /**
      * Fetch a single hike by ID.
      */
     get: async (hikeId: string) => {
-      logger.debug("Fetching hike detail", { hikeId });
+      if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(hikeId)) {
+        const { ownerId } = await getRequestContext();
+        if (!ownerId) throw new PathifyError("Sign in to view history.", 401, "AUTH");
+        const [local] = await deviceHistory(ownerId, hikeId);
+        await assertAuthenticatedOwnerCurrent(ownerId);
+        if (local?.is_pending) return local;
+        try {
+          const { data } = await api.get<HistoryEntry>("/hike/hikes/" + hikeId, ownerId);
+          return historyItem(data);
+        } catch (error) {
+          await assertAuthenticatedOwnerCurrent(ownerId);
+          if (local && error instanceof PathifyError && error.type === "NETWORK") return local;
+          throw error;
+        }
+      }
       const { data } = await api.get<HikeSummary>(`/hike/detail/${hikeId}`);
       return data;
     },
@@ -375,14 +456,14 @@ export const api = {
       elevation_gain_m?: number;
       difficulty?: number;
       is_completed?: boolean;
-    }): Promise<HikeSummary | QueuedMutationResult> => {
+    }): Promise<HikeSummary> => {
       logger.debug("Creating completed hike");
       return api.post<HikeSummary>("/hike/hikes", hikeData);
     },
     /**
      * Update an existing hike's metadata or path.
      */
-    update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[] }): Promise<HikeSummary | QueuedMutationResult> => {
+    update: async (hikeId: string, updateData: { end_time?: string; path?: RoutePoint[] }): Promise<HikeSummary> => {
       logger.debug("Updating hike", { hikeId });
       return api.put<HikeSummary>(`/hike/hikes/${hikeId}`, updateData);
     },
@@ -399,12 +480,26 @@ export const api = {
      */
     getActivity: async () => {
       logger.debug("Fetching activity feed");
-      const { data } = await api.get<ActivityFeed>("/hike/activity");
-      const queue = await syncManager.getQueue();
+      const { ownerId } = await getRequestContext();
+      if (!ownerId) {
+        throw new PathifyError("Authentication required to fetch activity.", 401, "AUTH");
+      }
+      const { data } = await api.get<ActivityFeed>("/hike/activity", ownerId);
+      let queue;
+      try {
+        queue = await listOfflineApiMutations(ownerId);
+      } catch (error) {
+        await assertAuthenticatedOwnerCurrent(ownerId);
+        throw error;
+      }
+      await assertAuthenticatedOwnerCurrent(ownerId);
       
       // Merge pending items for optimistic UI
-      if (queue.length > 0) {
-        const pendingItems: ActivityItem[] = queue.map(req => ({
+      const pendingRecordedHikeCreates = queue.filter(
+        (request) => request.method === "POST" && request.endpoint === "/hike/hikes"
+      );
+      if (pendingRecordedHikeCreates.length > 0) {
+        const pendingItems: ActivityItem[] = pendingRecordedHikeCreates.map(req => ({
           id: req.id,
           title: typeof req.body.title === "string" ? req.body.title : "Pending...",
           path: [],
@@ -426,7 +521,7 @@ export const api = {
           ...data,
           items: [...pendingItems, ...data.items],
           total_hikes: (data.total_hikes || 0) + pendingItems.length,
-          total_miles: (data.total_miles || 0) + pendingItems.reduce((acc, item) => acc + item.distance_km, 0),
+          total_miles: (data.total_miles || 0) + pendingItems.reduce((acc, item) => acc + item.distance_km / 1.609344, 0),
           total_elevation: (data.total_elevation || 0) + pendingItems.reduce((acc, item) => acc + item.elevation_gain_m, 0),
         };
       }
@@ -435,14 +530,14 @@ export const api = {
     /**
      * Save a route planned on the map.
      */
-    savePlannedRoute: async (hikeData: SyncRequestBody): Promise<HikeSummary | QueuedMutationResult> => {
+    savePlannedRoute: async (hikeData: SyncRequestBody): Promise<HikeSummary> => {
       logger.debug("Saving planned route");
       return api.post<HikeSummary>("/hike/user-planned", hikeData);
     },
     /**
      * Delete a planned route.
      */
-    deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean } | QueuedMutationResult> => {
+    deletePlannedRoute: async (hikeId: string): Promise<{ deleted: boolean }> => {
       logger.debug("Deleting planned route", { hikeId });
       return api.delete<{ deleted: boolean }>(`/hike/user-planned/${hikeId}`);
     },
@@ -460,7 +555,6 @@ export const api = {
       payload: {
         latest_point?: RoutePoint;
         path?: RoutePoint[];
-        planned_route?: RoutePoint[];
         distance_km?: number;
         elevation_gain_m?: number;
       }
@@ -472,18 +566,8 @@ export const api = {
       logger.debug("Stopping live share session", { shareId });
       return api.post<{ status: string }>(`/hike/live/${shareId}/stop`, {}, true) as Promise<{ status: string }>;
     },
-    getLiveShare: async (shareId: string): Promise<LiveSession> => {
-      logger.debug("Fetching live share session", { shareId });
-      const { data } = await api.get<LiveSession>(`/hike/live/${shareId}`);
-      return data;
-    },
-    cheerLiveShare: async (shareId: string): Promise<{ status: string; cheer_count: number }> => {
-      logger.debug("Sending live cheer", { shareId });
-      return api.post<{ status: string; cheer_count: number }>(`/hike/live/${shareId}/cheer`, {}, true) as Promise<{
-        status: string;
-        cheer_count: number;
-      }>;
-    },
+    getLiveShare: (id: string) => publicShareRequest<LiveSession>(id, "GET"),
+    cheerLiveShare: (id: string) => publicShareRequest<{ status: string; cheer_count: number }>(id, "POST"),
   },
 
   users: {
@@ -495,10 +579,22 @@ export const api = {
       const { data } = await api.get<UserProfile>("/users/me");
       return data;
     },
+    /** Persist the authenticated owner's presentation-unit preference. */
+    updateUnits: async (units: UnitSystem, expectedOwnerId: string): Promise<UserProfile> => {
+      logger.debug("Updating current user unit preference");
+      const updatedUser = await api.patch<UserProfile>("/users/me", { units }, true, expectedOwnerId);
+      if (updatedUser.id !== expectedOwnerId) {
+        throw new AccountChangedError();
+      }
+      if (updatedUser.units !== units) {
+        throw new PathifyError("The server returned an invalid unit preference.", 502, "SERVER");
+      }
+      return updatedUser;
+    },
     /**
      * Toggle favorite status for a hike.
      */
-    fave: async (hikeId: string): Promise<{ faves?: string[] } | QueuedMutationResult> => {
+    fave: async (hikeId: string): Promise<{ faves?: string[] }> => {
       logger.debug("Toggling favorite hike", { hikeId });
       return api.post<{ faves?: string[] }>(`/users/fave/${hikeId}`, {});
     },
@@ -512,3 +608,20 @@ export const api = {
     },
   },
 };
+
+// Public capabilities must never fall back to an authenticated or cached response.
+async function publicShareRequest<T>(id: string, method: "GET" | "POST"): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const suffix = method === "POST" ? "/cheer" : "";
+    const response = await fetch(getApiBase() + "/hike/live/" + encodeURIComponent(id) + suffix, {
+      method, cache: "no-store", referrerPolicy: "no-referrer", credentials: "omit",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new PathifyError("Share unavailable", response.status, "SERVER");
+    return await response.json() as T;
+  } finally {
+    clearTimeout(timeout);
+  }
+}

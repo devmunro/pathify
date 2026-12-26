@@ -2,6 +2,8 @@
 
 This document serves as the master coordination dashboard for the Pathify project. It aligns the [PATHIFY_CTO_AUDIT.md](file:///c:/Users/jerry/Documents/MAIN/2026/Pathify/docs/PATHIFY_CTO_AUDIT.md) roadmap with the development workflows of multiple AI engineers.
 
+> **Status note (2026-08-17):** the numerical dashboard below is the original issue-generation snapshot and is not live implementation evidence. Use [`MVP_COMPLETION_AUDIT.md`](MVP_COMPLETION_AUDIT.md) and GitHub milestone state for current completion/deferral evidence.
+
 ---
 
 ## 1. Project Milestones

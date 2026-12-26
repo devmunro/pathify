@@ -4,13 +4,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { THEME } from "@/constants/Theme";
-import { 
-  formatDate, 
-  formatDuration, 
-  metersToFeet, 
-  getDifficultyInfo 
-} from "../../utils/geo";
+import { getDifficultyInfo } from "../../utils/geo";
 import type { ActivityItem } from "@/types/domain";
+import { useUnitFormatter } from "@/context/UnitPreferencesContext";
 
 interface JourneyCardProps {
   item: ActivityItem;
@@ -22,6 +18,7 @@ interface JourneyCardProps {
  */
 export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
   const diff = item.difficulty === null ? null : getDifficultyInfo(item.difficulty);
+  const formatter = useUnitFormatter();
 
   return (
     <TouchableOpacity 
@@ -43,7 +40,7 @@ export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
         </View>
         
         <View style={styles.dateRow}>
-          <Text style={styles.cardDate}>{formatDate(item.start_time)}</Text>
+          <Text style={styles.cardDate}>{formatter.date(item.start_time)}</Text>
           {item.is_pending && (
             <View style={styles.pendingBadge}>
               <Ionicons name="cloud-upload-outline" size={12} color={THEME.secondary} />
@@ -55,15 +52,17 @@ export const JourneyCard: React.FC<JourneyCardProps> = ({ item }) => {
         <View style={styles.metricsRow}>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>DISTANCE</Text>
-            <Text style={styles.metricValue}>{item.distance_km.toFixed(1)} km</Text>
+            <Text style={styles.metricValue}>
+              {formatter.distanceKilometers(item.distance_km, { maximumFractionDigits: 1 }).text}
+            </Text>
           </View>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>DURATION</Text>
-            <Text style={styles.metricValue}>{formatDuration(item.duration_minutes)}</Text>
+            <Text style={styles.metricValue}>{formatter.durationMinutes(item.duration_minutes)}</Text>
           </View>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>ELEVATION</Text>
-            <Text style={styles.metricValue}>{metersToFeet(item.elevation_gain_m).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} ft</Text>
+            <Text style={styles.metricValue}>{formatter.elevationMeters(item.elevation_gain_m).text}</Text>
           </View>
         </View>
 

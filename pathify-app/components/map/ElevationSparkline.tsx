@@ -1,6 +1,7 @@
 import React from "react";
 import { View, StyleSheet, ScrollView, Text } from "react-native";
 import { THEME } from "../../constants/Theme";
+import { useUnitFormatter } from "../../context/UnitPreferencesContext";
 
 interface ElevationSparklineProps {
   /** Elevation samples for the route profile */
@@ -19,6 +20,7 @@ export const ElevationSparkline: React.FC<ElevationSparklineProps> = ({
   totalElevationGain,
   hideHeader = false
 }) => {
+  const formatter = useUnitFormatter();
   if (elevationData.length === 0) return null;
 
   return (
@@ -26,7 +28,7 @@ export const ElevationSparkline: React.FC<ElevationSparklineProps> = ({
       {!hideHeader && (
         <View style={styles.header}>
           <Text style={styles.eleLabel}>Elevation Gain</Text>
-          <Text style={styles.eleValue}>{totalElevationGain.toFixed(0)}m</Text>
+          <Text style={styles.eleValue}>{formatter.elevationMeters(totalElevationGain).text}</Text>
         </View>
       )}
       <ScrollView 

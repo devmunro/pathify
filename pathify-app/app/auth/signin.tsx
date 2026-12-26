@@ -33,6 +33,7 @@ export default function LoginScreen() {
   const { completeLogin, isAuthenticated, isHydrating } = useAuth();
   const [loading, setLoading] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState("Preparing your trailhead...");
+  const [loginError, setLoginError] = useState("");
   const devLoginEnabled = __DEV__ && process.env.EXPO_PUBLIC_ENABLE_DEV_LOGIN === "true";
   const isExpoGo = Constants.executionEnvironment === "storeClient";
   const redirectUri =
@@ -40,8 +41,8 @@ export default function LoginScreen() {
       ? ANDROID_REDIRECT_URI
       : makeRedirectUri({ scheme: "pathify", path: "oauthredirect" });
 
-  // Google Auth Request
-  const [request, response, promptAsync] = Google.useAuthRequest({
+  // The API verifies a Google ID token. Keep Expo's native code exchange.
+  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
     androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
     webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
     redirectUri,
@@ -57,8 +58,8 @@ export default function LoginScreen() {
         await completeLogin();
         setLoadingLabel("Opening your routes...");
         router.replace("/(tabs)/home");
-      } catch (e: any) {
-        Alert.alert("Google Login Error", e.message || "Failed to authenticate.");
+      } catch {
+        setLoginError("Pathify couldn't finish signing you in. Check your connection and try again.");
       } finally {
         setLoading(false);
       }
@@ -67,7 +68,6 @@ export default function LoginScreen() {
     if (request) {
       logger.debug("Google auth request prepared", {
         redirectUri: request.redirectUri,
-        authUrl: request.url,
         appScheme: "pathify",
         androidPackageName: ANDROID_PACKAGE_NAME,
         executionEnvironment: Constants.executionEnvironment,
@@ -81,7 +81,7 @@ export default function LoginScreen() {
       if (idToken) {
         void finishGoogleLogin(idToken);
       } else {
-        logger.warn("Google auth succeeded without returning an ID token", response);
+        logger.warn("Google auth succeeded without returning an ID token");
         Alert.alert(
           "Google Login Error",
           "Google did not return an ID token. Please try again."
@@ -96,7 +96,7 @@ export default function LoginScreen() {
         response.params?.error ||
         "Google rejected the request.";
 
-      logger.warn("Google auth returned an error response", response);
+      logger.warn("Google auth returned an error response");
       Alert.alert("Google Login Error", details);
     }
   }, [completeLogin, request, response, router]);
@@ -108,6 +108,7 @@ export default function LoginScreen() {
   }, [isAuthenticated, isHydrating, loading, router]);
 
   const handleGooglePress = async () => {
+    setLoginError("");
     if (Platform.OS === "android" && isExpoGo) {
       Alert.alert(
         "Use a development build for Google sign-in",
@@ -147,7 +148,10 @@ export default function LoginScreen() {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.logo}>pathify</Text>
+        <View style={styles.row}>
+          <Ionicons name="trail-sign" size={38} color={THEME.primary} />
+          <Text style={styles.logo}>pathify</Text>
+        </View>
         <Text style={styles.tagline}>Explore the outdoors</Text>
       </View>
 
@@ -177,6 +181,7 @@ export default function LoginScreen() {
         </View>
       </Pressable>
 
+      {loginError ? <Text accessibilityRole="alert" style={styles.heroCopy}>{loginError}</Text> : null}
       {devLoginEnabled ? (
         <Pressable
           onPress={() => {
@@ -213,7 +218,6 @@ const styles = StyleSheet.create({
     marginBottom: 40,
     alignItems: "center",
     alignSelf: "stretch",
-    paddingLeft: 32,
   },
   logo: {
     fontFamily: THEME.fonts.display,

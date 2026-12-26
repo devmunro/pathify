@@ -1,3 +1,4 @@
+import { combineHistory, deviceHistory } from "@/utils/hikeHistory";
 import React, { useState } from "react";
 import { 
   View, 
@@ -23,6 +24,7 @@ import type { ActivityFeed, ActivityItem } from "@/types/domain";
 import { logger } from "@/utils/logger";
 import { refreshAppState } from "../../utils/appRefresh";
 import { APP_LIMITS } from "@/constants/appLimits";
+import { useAuth } from "../../context/AuthContext";
 
 /**
  * Activity Feed screen.
@@ -30,6 +32,11 @@ import { APP_LIMITS } from "@/constants/appLimits";
  */
 export default function ActivityScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  return <OwnerActivity key={user?.id ?? "signed-out"} owner={user?.id} insets={insets} />;
+}
+
+function OwnerActivity({owner, insets}: {owner?: string; insets: ReturnType<typeof useSafeAreaInsets>}) {
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [stats, setStats] = useState<Omit<ActivityFeed, "items"> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,13 +54,14 @@ export default function ActivityScreen() {
 
   const loadCachedData = React.useCallback(async () => {
     const cached = await api.cache.get<ActivityFeed>("/hike/activity");
-    if (cached) {
-      applyFeed(cached);
+    const local = owner ? await deviceHistory(owner) : [];
+    if (cached || local.length > 0) {
+      applyFeed(combineHistory(cached, local));
       setLoading(false);
       return true;
     }
     return false;
-  }, [applyFeed]);
+  }, [applyFeed, owner]);
 
   const loadData = React.useCallback(async (isManualRefresh = false) => {
     try {
@@ -67,7 +75,7 @@ export default function ActivityScreen() {
         }
       }
       const data = await api.hikes.getActivity();
-      applyFeed(data);
+      applyFeed(combineHistory(data, owner ? await deviceHistory(owner) : []));
     } catch (e) {
       logger.warn("Failed to load activity feed", e);
       const activityError =
@@ -79,7 +87,7 @@ export default function ActivityScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [applyFeed, loadCachedData]);
+  }, [applyFeed, loadCachedData, owner]);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -88,7 +96,9 @@ export default function ActivityScreen() {
   );
 
   const handleRefresh = async () => {
-    await refreshAppState();
+    if (owner) {
+      await refreshAppState(owner);
+    }
     await loadData(true);
   };
 

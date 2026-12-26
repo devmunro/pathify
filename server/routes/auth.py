@@ -39,6 +39,8 @@ async def dev_login(data: dict, request: Request = None):
 
         now_utc = datetime.now(timezone.utc)
         existing_user = await db.users.find_one({"email": email})
+        if existing_user and (existing_user.get("is_active") is False or existing_user.get("deletion_pending")):
+            raise HTTPException(status_code=403, detail="Account unavailable")
 
         if not existing_user:
             user_data = {
@@ -116,6 +118,8 @@ async def google_login(data: GoogleLoginSchema, request: Request = None):
 
         now_utc = datetime.now(timezone.utc)
         existing_user = await db.users.find_one({"email": email})
+        if existing_user and (existing_user.get("is_active") is False or existing_user.get("deletion_pending")):
+            raise HTTPException(status_code=403, detail="Account unavailable")
 
         if not existing_user:
             user_data = {
@@ -133,6 +137,8 @@ async def google_login(data: GoogleLoginSchema, request: Request = None):
             result = await db.users.insert_one(user_data)
             user_id = result.inserted_id
         else:
+            if existing_user.get("google_id") and existing_user["google_id"] != google_id:
+                raise HTTPException(status_code=403, detail="Google account mismatch")
             update_fields = {"last_login": now_utc}
             if not existing_user.get("google_id"):
                 update_fields["google_id"] = google_id

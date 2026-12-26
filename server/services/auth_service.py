@@ -33,7 +33,7 @@ def ensure_dev_auth_enabled() -> None:
 
 
 def build_user_response(user_doc: dict, *, last_login=None, fallback_provider: str = "user"):
-    from schemas.user import UserOut
+    from schemas.user import UserOut, normalize_unit_system
 
     return UserOut(
         id=str(user_doc["_id"]),
@@ -42,7 +42,7 @@ def build_user_response(user_doc: dict, *, last_login=None, fallback_provider: s
         profile_picture=user_doc.get("profile_picture"),
         bio=user_doc.get("bio"),
         location=user_doc.get("location"),
-        units=user_doc.get("units", "metric"),
+        units=normalize_unit_system(user_doc.get("units")),
         role=user_doc.get("role", "user"),
         created_at=user_doc["created_at"],
         last_login=last_login or user_doc.get("last_login") or datetime.now(timezone.utc),

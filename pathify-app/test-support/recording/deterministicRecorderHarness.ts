@@ -30,7 +30,7 @@ import {
 type HikeRow = {
   client_hike_id: string;
   server_hike_id: string | null;
-  owner_id: string | null;
+  owner_id: string;
   route_id: string | null;
   lifecycle: string;
   title: string;
@@ -43,6 +43,7 @@ type HikeRow = {
 };
 
 type PointRow = {
+  owner_id: string;
   id: number;
   hike_id: string;
   device_session_id: string;
@@ -64,6 +65,7 @@ type PointRow = {
 };
 
 type EventRow = {
+  owner_id: string;
   event_order: number;
   id: string;
   hike_id: string;
@@ -77,6 +79,7 @@ type EventRow = {
 };
 
 type SummaryRow = {
+  owner_id: string;
   hike_id: string;
   distance_m: number;
   elapsed_time_s: number;
@@ -93,9 +96,25 @@ type SummaryRow = {
 };
 
 type OutboxRow = {
+  owner_id: string;
   id: string;
+  idempotency_key: string;
   hike_id: string;
+  command_kind: string;
+  payload_version: number;
+  payload_json: string;
   status: "pending";
+  attempt_count: number;
+  next_attempt_at: string | null;
+  lease_token: null;
+  lease_expires_at: null;
+  last_error: null;
+  depends_on_id: string | null;
+  priority: number;
+  sequence_number: number | null;
+  completed_at: null;
+  created_at: string;
+  updated_at: string;
 };
 
 type MetadataRow = { value: string; updated_at: string };
@@ -116,7 +135,8 @@ type RecorderFaultPlan = {
   failPointWriteAt: number | null;
 };
 
-const ACTIVE_SESSION_KEY = "active_recording_session";
+const ACTIVE_SESSION_KEY_PREFIX = "active_recording_session:";
+const activeSessionKey = (ownerId: string): string => `${ACTIVE_SESSION_KEY_PREFIX}${ownerId}`;
 const ACTIVE_LIFECYCLES = new Set(["preparing", "recording", "paused", "interrupted"]);
 const success = (changes = 1, lastInsertRowId = 0): SqlResult => ({ changes, lastInsertRowId });
 
@@ -135,6 +155,19 @@ function emptyDiskState(): RecorderDiskState {
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function deterministicUuid(seed: string): string {
+  const hash32 = (salt: number): string => {
+    let hash = (0x811c9dc5 ^ salt) >>> 0;
+    for (let index = 0; index < seed.length; index += 1) {
+      hash = Math.imul(hash ^ seed.charCodeAt(index), 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, "0");
+  };
+  const hex = [0, 1, 2, 3].map(hash32).join("");
+  const versioned = `${hex.slice(0, 12)}4${hex.slice(13, 16)}8${hex.slice(17)}`;
+  return `${versioned.slice(0, 8)}-${versioned.slice(8, 12)}-${versioned.slice(12, 16)}-${versioned.slice(16, 20)}-${versioned.slice(20)}`;
 }
 
 function normalizedSql(sql: string): string {
@@ -166,7 +199,7 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
       state.hikes.push({
         client_hike_id: String(id),
         server_hike_id: null,
-        owner_id: ownerId === null ? null : String(ownerId),
+        owner_id: String(ownerId),
         route_id: routeId === null ? null : String(routeId),
         lifecycle: preparing ? "preparing" : String(params[3]),
         title: String(params[3 + offset] ?? ""),
@@ -181,11 +214,17 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("INSERT INTO hike_summaries")) {
-      const hikeId = String(params[0]);
-      if (state.summaries.some((row) => row.hike_id === hikeId)) {
+      const [ownerIdValue, hikeIdValue, updatedAt] = params;
+      const ownerId = String(ownerIdValue);
+      const hikeId = String(hikeIdValue);
+      if (!state.hikes.some((row) => row.owner_id === ownerId && row.client_hike_id === hikeId)) {
+        throw new Error(`Missing owned parent hike ${hikeId}.`);
+      }
+      if (state.summaries.some((row) => row.owner_id === ownerId && row.hike_id === hikeId)) {
         throw new Error(`Duplicate summary ${hikeId}.`);
       }
       state.summaries.push({
+        owner_id: ownerId,
         hike_id: hikeId,
         distance_m: 0,
         elapsed_time_s: 0,
@@ -198,7 +237,7 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
         point_count: 0,
         metric_state: "provisional",
         metric_version_json: null,
-        updated_at: String(params[1]),
+        updated_at: String(updatedAt),
       });
       return success();
     }
@@ -210,18 +249,26 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
         throw new Error("Injected deterministic point-write failure.");
       }
       const [
-        hikeId, deviceSessionId, sequence, segmentId, latitude, longitude, altitudeM,
+        ownerId, hikeId, deviceSessionId, sequence, segmentId, latitude, longitude, altitudeM,
         observedAt, receivedAt, horizontalAccuracyM, verticalAccuracyM, speedMps,
         headingDegrees, accepted, rejectionReason, processingVersion, metadataJson,
       ] = params;
+      if (!state.hikes.some((row) => (
+        row.owner_id === String(ownerId)
+        && row.client_hike_id === String(hikeId)
+      ))) {
+        throw new Error(`Missing owned parent hike ${String(hikeId)}.`);
+      }
       const duplicate = state.points.some((row) => (
-        row.hike_id === String(hikeId)
+        row.owner_id === String(ownerId)
+        && row.hike_id === String(hikeId)
         && row.device_session_id === String(deviceSessionId)
         && row.sequence === Number(sequence)
       ));
       if (duplicate) throw new Error("Duplicate durable point sequence.");
       const id = state.nextPointId++;
       state.points.push({
+        owner_id: String(ownerId),
         id,
         hike_id: String(hikeId),
         device_session_id: String(deviceSessionId),
@@ -246,13 +293,20 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
 
     if (statement.startsWith("INSERT INTO segment_events")) {
       const [
-        id, hikeId, segmentId, eventType, lifecycleFrom, lifecycleTo,
+        ownerId, id, hikeId, segmentId, eventType, lifecycleFrom, lifecycleTo,
         occurredAt, recordedAt, metadataJson,
       ] = params;
-      if (state.events.some((row) => row.id === String(id))) {
+      if (!state.hikes.some((row) => (
+        row.owner_id === String(ownerId)
+        && row.client_hike_id === String(hikeId)
+      ))) {
+        throw new Error(`Missing owned parent hike ${String(hikeId)}.`);
+      }
+      if (state.events.some((row) => row.owner_id === String(ownerId) && row.id === String(id))) {
         throw new Error(`Duplicate segment event ${String(id)}.`);
       }
       state.events.push({
+        owner_id: String(ownerId),
         event_order: state.nextEventOrder++,
         id: String(id),
         hike_id: String(hikeId),
@@ -268,9 +322,44 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("INSERT INTO sync_outbox")) {
-      const id = String(params[0]);
-      if (state.outbox.some((row) => row.id === id)) throw new Error(`Duplicate outbox fact ${id}.`);
-      state.outbox.push({ id, hike_id: String(params[1]), status: "pending" });
+      const typedCommand = statement.includes("idempotency_key");
+      const ownerFirst = statement.startsWith("INSERT INTO sync_outbox ( owner_id");
+      const ownerId = String(params[ownerFirst ? 0 : 1]);
+      const id = String(params[ownerFirst ? 1 : 0]);
+      const idempotencyKey = typedCommand ? String(params[2]) : id;
+      const hikeId = String(params[typedCommand ? 3 : 2]);
+      if (!state.hikes.some((row) => (
+        row.owner_id === ownerId && row.client_hike_id === hikeId
+      ))) {
+        throw new Error(`Missing owned parent hike ${hikeId}.`);
+      }
+      if (state.outbox.some((row) => (
+        row.owner_id === ownerId
+        && (row.id === id || row.idempotency_key === idempotencyKey)
+      ))) {
+        return success(0);
+      }
+      state.outbox.push({
+        owner_id: ownerId,
+        id,
+        idempotency_key: idempotencyKey,
+        hike_id: hikeId,
+        command_kind: typedCommand ? String(params[4]) : "legacy",
+        payload_version: typedCommand ? Number(params[5]) : 0,
+        payload_json: typedCommand ? String(params[6]) : String(params[6] ?? "{}"),
+        status: "pending",
+        attempt_count: 0,
+        next_attempt_at: typedCommand && params[7] !== null ? String(params[7]) : null,
+        lease_token: null,
+        lease_expires_at: null,
+        last_error: null,
+        depends_on_id: typedCommand && params[8] !== null ? String(params[8]) : null,
+        priority: typedCommand ? Number(params[9]) : 100,
+        sequence_number: typedCommand && params[10] !== null ? Number(params[10]) : null,
+        completed_at: null,
+        created_at: typedCommand ? String(params[11]) : String(params.at(-2)),
+        updated_at: typedCommand ? String(params[12]) : String(params.at(-1)),
+      });
       return success();
     }
 
@@ -298,15 +387,57 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("DELETE FROM sync_outbox")) {
-      const hikeId = String(params[0]);
+      const [ownerId, hikeId] = params.map(String);
       const before = state.outbox.length;
-      state.outbox = state.outbox.filter((row) => row.hike_id !== hikeId);
+      state.outbox = state.outbox.filter((row) => row.owner_id !== ownerId || row.hike_id !== hikeId);
       return success(before - state.outbox.length);
     }
 
+    // The lifecycle repository clears any durable PATH-033 batch graph before
+    // discarding a failed prepared hike. This recorder-only harness does not
+    // materialize those tables, so both scoped deletes are truthful no-ops.
+    if (
+      statement.startsWith("DELETE FROM sync_point_batch_members")
+      || statement.startsWith("DELETE FROM sync_point_batches")
+    ) {
+      return success(0);
+    }
+
+    if (statement.startsWith("DELETE FROM observed_points")) {
+      const [ownerId, hikeId] = params.map(String);
+      const before = state.points.length;
+      state.points = state.points.filter((row) => row.owner_id !== ownerId || row.hike_id !== hikeId);
+      return success(before - state.points.length);
+    }
+
+    if (statement.startsWith("DELETE FROM segment_events")) {
+      const [ownerId, hikeId] = params.map(String);
+      const before = state.events.length;
+      state.events = state.events.filter((row) => row.owner_id !== ownerId || row.hike_id !== hikeId);
+      return success(before - state.events.length);
+    }
+
+    if (statement.startsWith("DELETE FROM hike_summaries")) {
+      const [ownerId, hikeId] = params.map(String);
+      const before = state.summaries.length;
+      state.summaries = state.summaries.filter((row) => row.owner_id !== ownerId || row.hike_id !== hikeId);
+      return success(before - state.summaries.length);
+    }
+
+    if (statement.startsWith("DELETE FROM hikes")) {
+      const [ownerId, hikeId] = params.map(String);
+      const before = state.hikes.length;
+      state.hikes = state.hikes.filter((row) => (
+        row.owner_id !== ownerId || row.client_hike_id !== hikeId
+      ));
+      return success(before - state.hikes.length);
+    }
+
     if (statement.startsWith("UPDATE hikes SET latest_sequence")) {
-      const [latestSequence, updatedAt, hikeId] = params;
-      const hike = state.hikes.find((row) => row.client_hike_id === String(hikeId));
+      const [latestSequence, updatedAt, ownerId, hikeId] = params;
+      const hike = state.hikes.find((row) => (
+        row.owner_id === String(ownerId) && row.client_hike_id === String(hikeId)
+      ));
       if (!hike) return success(0);
       hike.latest_sequence = Number(latestSequence);
       hike.updated_at = String(updatedAt);
@@ -314,8 +445,10 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("UPDATE hikes SET lifecycle = 'start_failed'")) {
-      const [updatedAt, hikeId] = params;
-      const hike = state.hikes.find((row) => row.client_hike_id === String(hikeId));
+      const [updatedAt, ownerId, hikeId] = params;
+      const hike = state.hikes.find((row) => (
+        row.owner_id === String(ownerId) && row.client_hike_id === String(hikeId)
+      ));
       if (!hike || hike.lifecycle !== "preparing") return success(0);
       hike.lifecycle = "start_failed";
       hike.updated_at = String(updatedAt);
@@ -323,8 +456,10 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("UPDATE hikes SET lifecycle = ?") || statement.startsWith("UPDATE hikes SET lifecycle")) {
-      const [lifecycle, completedLifecycle, occurredAt, updatedAt, hikeId, expectedLifecycle] = params;
-      const hike = state.hikes.find((row) => row.client_hike_id === String(hikeId));
+      const [lifecycle, completedLifecycle, occurredAt, updatedAt, ownerId, hikeId, expectedLifecycle] = params;
+      const hike = state.hikes.find((row) => (
+        row.owner_id === String(ownerId) && row.client_hike_id === String(hikeId)
+      ));
       if (!hike || (statement.includes("AND lifecycle = ?") && hike.lifecycle !== String(expectedLifecycle))) {
         return success(0);
       }
@@ -335,8 +470,11 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     }
 
     if (statement.startsWith("UPDATE hike_summaries")) {
+      const ownerId = String(params.at(-2));
       const hikeId = String(params.at(-1));
-      const summary = state.summaries.find((row) => row.hike_id === hikeId);
+      const summary = state.summaries.find((row) => (
+        row.owner_id === ownerId && row.hike_id === hikeId
+      ));
       if (!summary) return success(0);
 
       if (statement.includes("distance_m = ?") && statement.includes("elapsed_time_s = ?")) {
@@ -390,11 +528,27 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
       const row = state.metadata[String(params[0])];
       return (row ? { value: row.value } : null) as T | null;
     }
+    if (statement.includes("SELECT 1 AS found") && statement.includes("owner_id <> ?")) {
+      const excludedOwnerId = String(params[0]);
+      const found = state.hikes.some((row) => (
+        row.owner_id !== excludedOwnerId && ACTIVE_LIFECYCLES.has(row.lifecycle)
+      ));
+      return (found ? { found: 1 } : null) as T | null;
+    }
     if (statement.includes("COUNT(*) AS count") && statement.includes("FROM sync_outbox")) {
-      return { count: state.outbox.filter((row) => row.status === "pending").length } as T;
+      const ownerId = String(params[0]);
+      return {
+        count: state.outbox.filter((row) => row.owner_id === ownerId && row.status === "pending").length,
+      } as T;
+    }
+    if (statement.includes("FROM sync_outbox") && statement.includes("status = 'processing'")) {
+      return null;
     }
     if (statement.includes("FROM hike_summaries")) {
-      return (state.summaries.find((row) => row.hike_id === String(params[0])) ?? null) as T | null;
+      const [ownerId, hikeId] = params.map(String);
+      return (state.summaries.find((row) => (
+        row.owner_id === ownerId && row.hike_id === hikeId
+      )) ?? null) as T | null;
     }
     if (statement.includes("FROM hikes") && statement.includes("WHERE lifecycle IN")) {
       const hike = state.hikes
@@ -403,9 +557,15 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
       return (hike ? { client_hike_id: hike.client_hike_id } : null) as T | null;
     }
     if (statement.includes("FROM hikes") && statement.includes("client_hike_id = ?")) {
-      const hike = state.hikes.find((row) => row.client_hike_id === String(params[0]));
+      const ownerFirst = statement.indexOf("owner_id = ?") < statement.indexOf("client_hike_id = ?");
+      const hikeId = String(params[ownerFirst ? 1 : 0]);
+      const ownerId = statement.includes("owner_id = ?")
+        ? String(params[ownerFirst ? 0 : 1])
+        : null;
+      const hike = state.hikes.find((row) => (
+        row.client_hike_id === hikeId && (ownerId === null || row.owner_id === ownerId)
+      ));
       if (!hike) return null;
-      if (statement.includes("AND owner_id = ?") && hike.owner_id !== String(params[1])) return null;
       return hike as T;
     }
 
@@ -416,24 +576,47 @@ class DeterministicRecordingDatabase implements RecordingDatabase {
     const statement = normalizedSql(sql);
     const state = this.stateRef.current;
 
+    if (statement.includes("FROM local_database_metadata")) {
+      const prefix = String(params[0]).replace(/%$/, "");
+      return Object.entries(state.metadata)
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, row]) => ({ key, value: row.value })) as T[];
+    }
+    if (statement.includes("FROM sync_outbox") && statement.includes("id = ? OR idempotency_key = ?")) {
+      const [ownerId, id, idempotencyKey] = params.map(String);
+      return state.outbox.filter((row) => (
+        row.owner_id === ownerId
+        && (row.id === id || row.idempotency_key === idempotencyKey)
+      )) as T[];
+    }
     if (statement.includes("FROM observed_points")) {
+      const [ownerId, hikeId] = params.map(String);
       return state.points
-        .filter((row) => row.hike_id === String(params[0]))
+        .filter((row) => row.owner_id === ownerId && row.hike_id === hikeId)
         .sort((left, right) => left.sequence - right.sequence) as T[];
     }
     if (statement.includes("FROM segment_events")) {
-      const rows = state.events.filter((row) => row.hike_id === String(params[0]));
+      const [ownerId, hikeId] = params.map(String);
+      const rows = state.events.filter((row) => row.owner_id === ownerId && row.hike_id === hikeId);
       return (statement.includes("event_order")
         ? rows.sort((left, right) => left.event_order - right.event_order)
         : rows.sort((left, right) => left.occurred_at.localeCompare(right.occurred_at))) as T[];
     }
-    if (statement.includes("FROM hikes") && statement.includes("WHERE lifecycle IN")) {
-      const ownerScoped = statement.includes("AND owner_id = ?");
+    if (statement.includes("FROM hikes") && statement.includes("lifecycle IN ('preparing'")) {
+      const ownerId = String(params[0]);
       return state.hikes
         .filter((row) => ACTIVE_LIFECYCLES.has(row.lifecycle))
-        .filter((row) => !ownerScoped || row.owner_id === String(params[0]))
+        .filter((row) => row.owner_id === ownerId)
         .sort((left, right) => right.started_at.localeCompare(left.started_at))
         .slice(0, 2) as T[];
+    }
+    if (statement.includes("SELECT client_hike_id FROM hikes")) {
+      const [ownerId, cutoffAt] = params.map(String);
+      return state.hikes.filter((row) => (
+        row.owner_id === ownerId
+        && ["draft", "preparing", "start_failed", "discarded", "deleted"].includes(row.lifecycle)
+        && row.updated_at < cutoffAt
+      )) as T[];
     }
 
     throw new Error(`Deterministic recorder database does not implement list read: ${statement}`);
@@ -572,7 +755,7 @@ export function chunkLocations(
 export type DurableRecorderFacts = {
   hikes: ReadonlyArray<{
     hikeId: string;
-    ownerId: string | null;
+    ownerId: string;
     routeId: string | null;
     lifecycle: string;
     latestSequence: number;
@@ -633,7 +816,7 @@ export class DeterministicRecorderHarness {
     const key = `${this.processGeneration}:${prefix}`;
     const next = (this.idCounters.get(key) ?? 0) + 1;
     this.idCounters.set(key, next);
-    return `${prefix}-p${this.processGeneration}-${next}`;
+    return deterministicUuid(`${prefix}:process:${this.processGeneration}:counter:${next}`);
   };
 
   private createRepository(): RecordingRepository {
@@ -787,18 +970,21 @@ export class DeterministicRecorderHarness {
     return this.createRepository().getPendingCompletionReview(this.ownerId);
   }
 
-  facts(): DurableRecorderFacts {
+  facts(ownerId = this.ownerId): DurableRecorderFacts {
     const state = clone(this.stateRef.current);
-    const serializedSession = state.metadata[ACTIVE_SESSION_KEY]?.value;
+    const serializedSession = state.metadata[activeSessionKey(ownerId)]?.value;
+    const hikes = state.hikes.filter((row) => row.owner_id === ownerId);
+    const points = state.points.filter((row) => row.owner_id === ownerId);
+    const events = state.events.filter((row) => row.owner_id === ownerId);
     return {
-      hikes: state.hikes.map((row) => ({
+      hikes: hikes.map((row) => ({
         hikeId: row.client_hike_id,
         ownerId: row.owner_id,
         routeId: row.route_id,
         lifecycle: row.lifecycle,
         latestSequence: row.latest_sequence,
       })),
-      points: state.points.map((row) => ({
+      points: points.map((row) => ({
         hikeId: row.hike_id,
         deviceSessionId: row.device_session_id,
         sequence: row.sequence,
@@ -806,7 +992,7 @@ export class DeterministicRecorderHarness {
         accepted: row.accepted === 1,
         rejectionReason: row.rejection_reason,
       })),
-      events: state.events.map((row) => ({
+      events: events.map((row) => ({
         id: row.id,
         hikeId: row.hike_id,
         segmentId: row.segment_id,
@@ -816,7 +1002,9 @@ export class DeterministicRecorderHarness {
       activeSession: serializedSession
         ? JSON.parse(serializedSession) as ActiveRecordingSession
         : null,
-      pendingOutboxCount: state.outbox.length,
+      pendingOutboxCount: state.outbox.filter((row) => (
+        row.owner_id === ownerId && row.status === "pending"
+      )).length,
     };
   }
 }

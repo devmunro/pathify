@@ -454,17 +454,21 @@ describe("PATH-026 deterministic recorder lifecycle harness", () => {
     expect((await harness.snapshot(hikeId))?.hike.lifecycle).toBe("completed_local");
   });
 
-  it("never projects another owner's active recorder during relaunch", async () => {
+  it("rejects an account-switched relaunch without stopping another owner's native task", async () => {
     const harness = new DeterministicRecorderHarness(START, "owner-a");
     const seed = sample(0, 0);
     const hikeId = await harness.start({ seed: deliveredLocationToSeed(seed, receivedAt(seed)) });
     harness.killProcess();
 
-    const recovery = await harness.relaunch("owner-b");
-    expect(recovery).toEqual({ kind: "none" });
+    await expect(harness.relaunch("owner-b")).rejects.toThrow(
+      "Unable to reconcile the recorder at load_checkpoint."
+    );
     expect(await harness.snapshot(hikeId, "owner-b")).toBeNull();
-    expect(harness.facts().activeSession).toMatchObject({ hikeId });
-    expect(harness.isNativeTaskRunning()).toBe(false);
+    expect(harness.facts("owner-b")).toEqual({
+      hikes: [], points: [], events: [], activeSession: null, pendingOutboxCount: 0,
+    });
+    expect(harness.facts("owner-a").activeSession).toMatchObject({ hikeId });
+    expect(harness.isNativeTaskRunning()).toBe(true);
   });
 
   it("partitions callbacks deterministically and rejects invalid harness input", () => {

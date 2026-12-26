@@ -5,8 +5,11 @@ import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { THEME } from "../../constants/Theme";
 import type { RecordingGpsTelemetry, RecordingState } from "../../types/recordingState";
+import type { RoutePlanningState } from "../../hooks/useRoutePlanning";
+import type { OffRouteGuidanceStatus } from "../../utils/routeGuidance";
 import { ElevationSparkline } from "./ElevationSparkline";
 import { RecordingOperationalStatus } from "./RecordingOperationalStatus";
+import { useUnitFormatter } from "../../context/UnitPreferencesContext";
 
 interface MapControlsProps {
   /** Whether a hike is currently being recorded */
@@ -27,6 +30,11 @@ interface MapControlsProps {
   /** Whether planning waypoints use the routing service or direct segments */
   isSnapToPath: boolean;
   setIsSnapToPath: (val: boolean) => void;
+  /** Truthful lifecycle for the current route request/geometry. */
+  routePlanningState: RoutePlanningState;
+  routePlanningMessage: string;
+  isRouting: boolean;
+  canSaveRoute: boolean;
   /** Whether the statistics overlay is visible */
   showStatsBox: boolean;
   setShowStatsBox: (val: boolean) => void;
@@ -55,26 +63,31 @@ interface MapControlsProps {
   /** Exit planning mode without saving */
   onCancelPlanning: () => void;
   /** Live planning stats */
-  planningStats: { dist: number; time: string };
+  planningStats: { dist: number; time: string; durationMinutes: number };
   /** Live recording distance in meters */
   currentDistance: number;
   /** Live recording duration in seconds */
   elapsedTime: number;
-  /** Time formatting utility */
-  formatTime: (sec: number) => string;
   /** Current status label and color */
   status: { label: string; color: string } | null;
   /** Active guided route metadata */
   guidedRoute: any;
+  guidedRouteTitle?: string | null;
+  guidedDistanceKm?: number;
   setGuidedRoute: (val: any) => void;
+  /** Invalid or unrouted geometry must never start guidance. */
+  canStartGuidedRoute: boolean;
+  guidedRouteUnavailableReason: string;
   /** Guided route distance left in km */
   guidedRemainingDistanceKm?: number;
   /** Guided route completion percentage */
   guidedProgressPercent?: number;
   /** Distance from current user position to guided route in meters */
   guidedDistanceToRouteM?: number | null;
-  /** Whether guided tracking currently thinks the hiker is off route */
-  isOffRoute?: boolean;
+  /** Accuracy-aware status of the hiker relative to the expected route corridor. */
+  guidanceStatus: OffRouteGuidanceStatus;
+  guidanceStatusReason: string;
+  shouldOfferRejoin: boolean;
   /** Recenter the camera on the trail context */
   recenterGuidedRoute?: () => void;
   /** Toggle live sharing for the active recording */
@@ -114,6 +127,10 @@ export const MapControls: React.FC<MapControlsProps> = ({
   setIsPlanning,
   isSnapToPath,
   setIsSnapToPath,
+  routePlanningState,
+  routePlanningMessage,
+  isRouting,
+  canSaveRoute,
   showStatsBox,
   setShowStatsBox,
   mapBearing,
@@ -132,14 +149,19 @@ export const MapControls: React.FC<MapControlsProps> = ({
   planningStats,
   currentDistance,
   elapsedTime,
-  formatTime,
   status,
   guidedRoute,
+  guidedRouteTitle,
+  guidedDistanceKm,
   setGuidedRoute,
+  canStartGuidedRoute,
+  guidedRouteUnavailableReason,
   guidedRemainingDistanceKm,
   guidedProgressPercent,
   guidedDistanceToRouteM,
-  isOffRoute,
+  guidanceStatus,
+  guidanceStatusReason,
+  shouldOfferRejoin,
   recenterGuidedRoute,
   onToggleLiveShare,
   isLiveSharing,
@@ -153,6 +175,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
   operationalNowMs,
 }) => {
   const insets = useSafeAreaInsets();
+  const formatter = useUnitFormatter();
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const floatingTop = insets.top + 88;
   const stalledTop = insets.top + 136;
@@ -163,11 +186,30 @@ export const MapControls: React.FC<MapControlsProps> = ({
   const guidedPanelClearance = guidedRoute
     ? 12 + 72
       + (guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined ? 24 : 0)
-      + (isOffRoute ? 38 : 0)
+      + 72
     : 0;
   const operationalBottom = isRecording
     ? recordingPanelBottom + recordingHeaderClearance + guidedPanelClearance + 16
     : insets.bottom + 132;
+  const guidanceStatusLabel = guidanceStatus === "on_route"
+    ? "On Trail"
+    : guidanceStatus === "off_route"
+      ? "Off Trail"
+      : guidanceStatus === "recovering"
+        ? "Rejoining Trail"
+        : guidanceStatus === "checking"
+          ? "Checking Position"
+          : "Trail Position Unknown";
+  const guidanceStatusColor = guidanceStatus === "on_route"
+    ? THEME.success
+    : guidanceStatus === "off_route"
+      ? THEME.error
+      : guidanceStatus === "unknown"
+        ? THEME.outline_variant
+        : THEME.secondary;
+  const guidanceStatusTextColor = guidanceStatus === "unknown"
+    ? THEME.on_surface
+    : THEME.on_primary;
 
   useEffect(() => {
     if (isRecording && !isPaused) {
@@ -232,7 +274,10 @@ export const MapControls: React.FC<MapControlsProps> = ({
               <View style={styles.guidedTrackingRow}>
                 <Text style={styles.guidedTrackingLabel}>Trail Left</Text>
                 <Text style={styles.guidedTrackingValue}>
-                  {(guidedRemainingDistanceKm || 0).toFixed(2)} km
+                  {formatter.distanceKilometers(guidedRemainingDistanceKm ?? 0, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }).text}
                 </Text>
               </View>
               <View style={styles.guidedTrackingRow}>
@@ -242,28 +287,49 @@ export const MapControls: React.FC<MapControlsProps> = ({
               {guidedDistanceToRouteM !== null && guidedDistanceToRouteM !== undefined && (
                 <View style={styles.guidedTrackingRow}>
                   <Text style={styles.guidedTrackingLabel}>Distance To Trail</Text>
-                  <Text style={styles.guidedTrackingValue}>{Math.round(guidedDistanceToRouteM)} m</Text>
+                  <Text style={styles.guidedTrackingValue}>
+                    {formatter.shortDistanceMeters(guidedDistanceToRouteM).text}
+                  </Text>
                 </View>
               )}
-              {isOffRoute && (
+              <View
+                testID="guided-route-status"
+                style={styles.guidanceStatusContainer}
+              >
                 <View style={styles.offRouteRow}>
-                  <View style={styles.offRouteBadge}>
-                    <Ionicons name="warning-outline" size={14} color={THEME.on_primary} />
-                    <Text style={styles.offRouteText}>Off Trail</Text>
+                  <View
+                    style={[styles.offRouteBadge, { backgroundColor: guidanceStatusColor }]}
+                    accessible
+                    accessibilityRole="text"
+                    accessibilityLiveRegion="polite"
+                    accessibilityLabel={`Guidance status: ${guidanceStatusLabel}. ${guidanceStatusReason}`}
+                  >
+                    <Ionicons
+                      name={guidanceStatus === "on_route" ? "checkmark-circle-outline" : "warning-outline"}
+                      size={14}
+                      color={guidanceStatusTextColor}
+                    />
+                    <Text style={[styles.offRouteText, { color: guidanceStatusTextColor }]}>
+                      {guidanceStatusLabel}
+                    </Text>
                   </View>
-                  {recenterGuidedRoute && (
+                  {shouldOfferRejoin && recenterGuidedRoute && (
                     <TouchableOpacity
                       style={styles.rejoinButton}
                       onPress={recenterGuidedRoute}
                       accessibilityRole="button"
-                      accessibilityLabel="Recenter map on trail"
+                      accessibilityLabel="Show route rejoin context"
+                      accessibilityHint={guidanceStatusReason}
                     >
                       <Ionicons name="map-outline" size={14} color={THEME.primary} />
-                      <Text style={styles.rejoinButtonText}>Back To Trail</Text>
+                      <Text style={styles.rejoinButtonText}>Show Rejoin</Text>
                     </TouchableOpacity>
                   )}
                 </View>
-              )}
+                <Text style={styles.guidanceStatusReason} numberOfLines={2}>
+                  {guidanceStatusReason}
+                </Text>
+              </View>
             </View>
           )}
           <View
@@ -333,12 +399,20 @@ export const MapControls: React.FC<MapControlsProps> = ({
             <View style={styles.headerStatsRow}>
               <View style={styles.mainStat}>
                 <Text style={styles.headerStatLabel}>DISTANCE</Text>
-                <Text style={styles.headerStatValue}>{(currentDistance / 1000).toFixed(2)}<Text style={styles.statUnit}>km</Text></Text>
+                <Text style={styles.headerStatValue}>
+                  {formatter.distanceMeters(currentDistance, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }).value}
+                  <Text style={styles.statUnit}>
+                    {formatter.distanceMeters(currentDistance).unit}
+                  </Text>
+                </Text>
               </View>
               <View style={styles.statSeparator} />
               <View style={styles.mainStat}>
                 <Text style={styles.headerStatLabel}>DURATION</Text>
-                <Text style={styles.headerStatValue}>{formatTime(elapsedTime)}</Text>
+                <Text style={styles.headerStatValue}>{formatter.elapsedTime(elapsedTime)}</Text>
               </View>
               {elevationData.length > 2 && (
                 <>
@@ -369,14 +443,17 @@ export const MapControls: React.FC<MapControlsProps> = ({
           <View style={styles.statItem}>
             <Text style={styles.statLabel}>DISTANCE</Text>
             <Text style={styles.statValue}>
-              {planningStats.dist.toFixed(2)}km
+              {formatter.distanceKilometers(planningStats.dist, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              }).text}
             </Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statItem}>
             <Text style={styles.statLabel}>TIME</Text>
             <Text style={styles.statValue}>
-              {planningStats.time}
+              {formatter.durationMinutes(planningStats.durationMinutes)}
             </Text>
           </View>
         </View>
@@ -515,19 +592,37 @@ export const MapControls: React.FC<MapControlsProps> = ({
             <View style={styles.planningHeader}>
               <View>
                 <Text style={[styles.premiumLabel, { color: THEME.primary }]}>PLANNING ROUTE</Text>
-                <Text style={[styles.premiumDistance, { color: THEME.on_surface }]}>{(planningStats.dist).toFixed(2)} km</Text>
+                <Text style={[styles.premiumDistance, { color: THEME.on_surface }]}>
+                  {formatter.distanceKilometers(planningStats.dist, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }).text}
+                </Text>
               </View>
               <TouchableOpacity
                 onPress={() => setIsSnapToPath(!isSnapToPath)}
                 style={[styles.snapBadge, { backgroundColor: THEME.primary }]}
                 accessibilityRole="switch"
-                accessibilityLabel="Use routed path"
+                accessibilityLabel="Use online walking routing"
                 accessibilityState={{ checked: isSnapToPath }}
               >
                 <Ionicons name={isSnapToPath ? "trail-sign" : "analytics-outline"} size={14} color={THEME.on_primary} />
-                <Text style={styles.snapText}>{isSnapToPath ? "ROUTED PATH" : "DIRECT PATH"}</Text>
+                <Text style={styles.snapText}>{isSnapToPath ? "WALKING ROUTE" : "DIRECT / UNROUTED"}</Text>
               </TouchableOpacity>
             </View>
+
+            <Text
+              testID="route-planning-message"
+              style={[
+                styles.routePlanningMessage,
+                (routePlanningState === "unavailable" || routePlanningState === "direct_unrouted")
+                  && styles.routePlanningWarning,
+              ]}
+              accessibilityRole="text"
+              accessibilityLiveRegion="polite"
+            >
+              {routePlanningMessage}
+            </Text>
 
             {elevationData.length > 0 && (
               <View style={styles.elevationInPanel}>
@@ -556,12 +651,23 @@ export const MapControls: React.FC<MapControlsProps> = ({
                 <Ionicons name="arrow-undo" size={20} color={THEME.primary} />
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: THEME.primary }]}
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: THEME.primary },
+                  (!canSaveRoute || isRouting) && styles.disabledButton,
+                ]}
                 onPress={onSaveRoute}
+                disabled={!canSaveRoute || isRouting}
                 accessibilityRole="button"
-                accessibilityLabel="Save planned route"
+                accessibilityLabel={isRouting
+                  ? "Calculating walking route"
+                  : canSaveRoute ? "Save planned route" : "Save planned route unavailable"}
+                accessibilityHint={!canSaveRoute
+                  ? routePlanningMessage
+                  : undefined}
+                accessibilityState={{ disabled: !canSaveRoute || isRouting }}
               >
-                <Text style={styles.primaryBtnText}>Save Route</Text>
+                <Text style={styles.primaryBtnText}>{isRouting ? "Routing…" : "Save Route"}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -569,12 +675,19 @@ export const MapControls: React.FC<MapControlsProps> = ({
 
         {guidedRoute && !isRecording && (
           <View style={styles.planningPanel}>
-            <Text style={styles.guidedTitle}>Trail Preview Ready</Text>
+            <Text numberOfLines={2} style={styles.guidedTitle}>
+              {guidedRouteTitle?.trim() || "Route preview"}
+            </Text>
             <View style={styles.guidedInfoRow}>
               <View style={styles.guidedInfoPill}>
                 <Ionicons name="trail-sign-outline" size={14} color={THEME.primary} />
                 <Text style={styles.guidedInfoText}>
-                  {(guidedRemainingDistanceKm || 0).toFixed(2)} km route
+                  {!canStartGuidedRoute ? guidedRouteUnavailableReason :
+                    guidedDistanceKm == null ? "Distance unavailable" :
+                    formatter.distanceKilometers(guidedDistanceKm, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  }).text + " total"}
                 </Text>
               </View>
             </View>
@@ -591,15 +704,20 @@ export const MapControls: React.FC<MapControlsProps> = ({
                 style={[
                   styles.button,
                   { backgroundColor: THEME.success },
-                  isRecorderBusy && styles.disabledButton,
+                  (isRecorderBusy || !canStartGuidedRoute) && styles.disabledButton,
                 ]}
                 onPress={startRecording}
-                disabled={isRecorderBusy}
+                disabled={isRecorderBusy || !canStartGuidedRoute}
                 accessibilityRole="button"
-                accessibilityLabel={isRecorderBusy ? recorderBusyLabel : "Start guided hike"}
-                accessibilityState={{ disabled: isRecorderBusy }}
+                accessibilityLabel={isRecorderBusy
+                  ? recorderBusyLabel
+                  : canStartGuidedRoute ? "Start guided hike" : "Start guided hike unavailable"}
+                accessibilityHint={!canStartGuidedRoute ? guidedRouteUnavailableReason : undefined}
+                accessibilityState={{ disabled: isRecorderBusy || !canStartGuidedRoute }}
               >
-                <Text style={styles.buttonText}>{isRecorderBusy ? recorderBusyLabel : "Start Hike"}</Text>
+                <Text style={styles.buttonText}>
+                  {isRecorderBusy ? recorderBusyLabel : canStartGuidedRoute ? "Start Hike" : "Route Unavailable"}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -999,6 +1117,15 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     textTransform: "uppercase"
   },
+  routePlanningMessage: {
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.body,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  routePlanningWarning: {
+    color: THEME.error,
+  },
   guidedInfoRow: {
     flexDirection: "row",
     justifyContent: "center",
@@ -1048,11 +1175,9 @@ const styles = StyleSheet.create({
     color: THEME.primary,
   },
   offRouteBadge: {
-    marginTop: 4,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    backgroundColor: THEME.error,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: THEME.radius.full,
@@ -1065,11 +1190,20 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
   offRouteRow: {
-    marginTop: 4,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
+  },
+  guidanceStatusContainer: {
+    marginTop: 4,
+    gap: 4,
+  },
+  guidanceStatusReason: {
+    color: THEME.text_dim,
+    fontFamily: THEME.fonts.body,
+    fontSize: 10,
+    lineHeight: 13,
   },
   rejoinButton: {
     flexDirection: "row",

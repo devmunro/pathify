@@ -17,6 +17,7 @@ import {
   type RecordingState,
 } from "../types/recordingState";
 import { initializeLocalDatabase } from "../utils/database";
+import { isValidAccountId, UNAUTHENTICATED_ACCOUNT_ID } from "../utils/accountNamespace";
 import { getRecordingRepository } from "../utils/database/recordingDatabase";
 import {
   ActiveRecordingRecoveryConflictError,
@@ -89,7 +90,6 @@ interface HikeContextType {
 
 const HikeContext = createContext<HikeContextType | undefined>(undefined);
 const ACTIVE_LIFECYCLES: readonly HikeLifecycle[] = ["recording", "paused", "interrupted"];
-const UNAUTHENTICATED_OWNER = "__unauthenticated__";
 const RECORDER_RECOVERY_ISSUE = "Recorder recovery needs attention. Pathify could not safely reconcile the recorder.";
 const STORAGE_CAPACITY_SAMPLE_INTERVAL_MS = 60_000;
 
@@ -135,7 +135,7 @@ function pauseResumeFailureNeedsRecovery(error: unknown): boolean {
  */
 export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isHydrating: isAuthHydrating, user } = useAuth();
-  const ownerId = user?.id ?? UNAUTHENTICATED_OWNER;
+  const ownerId = user?.id ?? UNAUTHENTICATED_ACCOUNT_ID;
   const ownerScopeRef = useRef<OwnerScope>({ ownerId, generation: 0 });
   if (ownerScopeRef.current.ownerId !== ownerId) {
     ownerScopeRef.current = {
@@ -167,6 +167,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const storageCapacityHealth = useRef<StorageCapacityHealth>("unknown");
   const lifecycleCommandInFlight = useRef(false);
   const databaseInitialized = useRef(false);
+  const preparedOwnerIds = useRef(new Set<string>());
   const recoveryInFlight = useRef<Promise<void> | null>(null);
   const recoveryScopeInFlight = useRef<OwnerScope | null>(null);
   const pendingRecoveryScope = useRef<OwnerScope | null>(null);
@@ -273,7 +274,7 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const hikeId = requestedHikeId ?? scopedActiveHike?.hikeId;
     if (!hikeId) return null;
     const repository = await getRecordingRepository();
-    const snapshot = await repository?.getHikeSnapshot(hikeId) ?? null;
+    const snapshot = await repository?.getOwnedHikeSnapshot(hikeId, scope.ownerId) ?? null;
     const currentActiveHike = activeHike.current;
     const projectionStillCurrent = ownerScopeRef.current === scope
       && currentActiveHike?.scope === scope
@@ -344,6 +345,22 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return Promise.resolve();
     }
 
+    if (!isValidAccountId(scope.ownerId)) {
+      pendingRecoveryScope.current = null;
+      activeHike.current = null;
+      storageFailureProvenance.current = null;
+      setRecordingSnapshot(null);
+      setTransientLifecycle("draft");
+      setRecorderRecoveryIssue(null);
+      setRecoveredCompletionId(null);
+      setBackgroundTracking("unknown");
+      setInterruptionNotice(null);
+      setReconciledOwnerScope(scope);
+      setIsRecorderHydrating(false);
+      setIsLocked(false);
+      return Promise.resolve();
+    }
+
     if (pendingRecoveryScope.current === scope) pendingRecoveryScope.current = null;
     lifecycleCommandInFlight.current = true;
     recoveryScopeInFlight.current = scope;
@@ -359,15 +376,21 @@ export const HikeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...current,
             storage: storageHealthAfterSuccessfulWrite(current.storage, storageCapacityHealth.current),
           }));
-          const repository = await getRecordingRepository();
-          await repository?.pruneAbandonedDrafts(
-            new Date(Date.now() - LOCAL_DRAFT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
-          );
-          void syncManager.processQueue();
         }
 
         const repository = await getRecordingRepository();
         if (!repository) throw new Error("Durable recovery is only available in the native app.");
+        if (!preparedOwnerIds.current.has(scope.ownerId)) {
+          await repository.pruneAbandonedDrafts(
+            scope.ownerId,
+            new Date(Date.now() - LOCAL_DRAFT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
+          );
+          preparedOwnerIds.current.add(scope.ownerId);
+          if (ownerScopeRef.current !== scope) return;
+          void syncManager.processQueue(scope.ownerId).catch((error) => {
+            logger.warn("Durable outbox status could not be loaded", error);
+          });
+        }
         const result = await recoverDurableRecording({
           location: backgroundLocation,
           repository,

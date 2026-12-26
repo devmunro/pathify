@@ -56,24 +56,21 @@ export function useHomeData() {
   }, [sessionUser, featuredHike, nearbyHikes.length]);
 
   /**
-   * Loads initial user data and cached content from local storage for instant UI.
+   * Loads public cached content from local storage for instant UI.
    */
   const loadInitialData = useCallback(async () => {
     try {
       const CACHE_PREFIX = "pathify_cache_";
       
-      // 1. Load User Info
-      const cachedUser = await AsyncStorage.getItem("user_info");
-      if (cachedUser) setUser(JSON.parse(cachedUser) as UserProfile);
 
-      // 2. Load Cached Featured Hike
+      // 1. Load Cached Featured Hike
       const cachedFeatured = await AsyncStorage.getItem(`${CACHE_PREFIX}/editor/featured`);
       if (cachedFeatured) {
         const { data } = JSON.parse(cachedFeatured);
         if (data && data.length > 0) setFeaturedHike(data[0]);
       }
 
-      // 3. Load Cached Nearby Hikes (Try to find any cached nearby results)
+      // 2. Load Cached Nearby Hikes (Try to find any cached nearby results)
       const allKeys = await AsyncStorage.getAllKeys();
       const nearbyKey = allKeys.find(k => k.startsWith(`${CACHE_PREFIX}/editor/nearby`));
       if (nearbyKey) {
@@ -155,10 +152,6 @@ export function useHomeData() {
       }
 
       const result = await api.users.fave(hikeId);
-      if ("queued" in result && result.queued) {
-        showToast("Favorite update queued", "info");
-        return;
-      }
 
       if (!user) {
         showToast("Favorite updated", "success");

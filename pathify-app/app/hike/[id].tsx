@@ -1,29 +1,33 @@
+import { useAuth } from "@/context/AuthContext";
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Image, TouchableOpacity, ActivityIndicator, Dimensions } from 'react-native';
+import { Alert, View, Text, StyleSheet, ScrollView, Image, TouchableOpacity, ActivityIndicator, Dimensions } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../utils/api';
 import * as Haptics from 'expo-haptics';
-import { 
-  metersToFeet, 
-  formatDuration, 
-  formatDate,
-  getDifficultyInfo 
-} from '../../utils/geo';
+import { getDifficultyInfo } from '../../utils/geo';
 import { THEME } from '@/constants/Theme';
 import { useToast } from '../../components/ToastProvider';
 import { logger } from '@/utils/logger';
 import { maximumKnownAltitude } from '@/utils/routePoints';
-import type { HikeSummary } from '@/types/domain';
+import type { HikeSummary, ActivityItem } from '@/types/domain';
+import { useUnitFormatter } from '@/context/UnitPreferencesContext';
 
 const { width, height } = Dimensions.get("window");
 
 export default function HikeDetails() {
+  const { user } = useAuth();
+  return <RecordingDetail key={user?.id} owner={user?.id} />;
+}
+
+function RecordingDetail({owner}: {owner?: string}) {
   const { id } = useLocalSearchParams();
+  const [deleting, setDeleting] = useState(false);
   const router = useRouter();
-  const [hike, setHike] = useState<HikeSummary | null>(null);
+  const [hike, setHike] = useState<HikeSummary | ActivityItem | null>(null);
   const [loading, setLoading] = useState(true);
   const { showToast } = useToast();
+  const formatter = useUnitFormatter();
 
   useEffect(() => {
     const fetchHike = async () => {
@@ -66,10 +70,14 @@ export default function HikeDetails() {
   const distanceKm = hike.distance_km || 0;
   const durationMins = hike.duration_minutes || 0;
 
-  const feet = metersToFeet(elevationGain);
-  const maxAltMeters = maximumKnownAltitude(hike.path || []);
-  const maxAltFeet = maxAltMeters == null ? null : metersToFeet(maxAltMeters);
-  const pace = distanceKm > 0 ? durationMins / distanceKm : 0;
+  const maxAltMeters = hike.highest_altitude_m ?? maximumKnownAltitude(hike.path || []);
+  const distance = formatter.distanceKilometers(distanceKm, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const elevation = formatter.elevationMeters(elevationGain);
+  const maximumAltitude = formatter.elevationMeters(maxAltMeters);
+  const averagePace = formatter.pace(distanceKm * 1_000, durationMins * 60);
   const diff = hike.difficulty == null ? null : getDifficultyInfo(hike.difficulty);
 
   const StatCard = ({ icon, label, value, subValue }: any) => (
@@ -108,7 +116,7 @@ export default function HikeDetails() {
           <View style={styles.titleRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>{hike.title}</Text>
-              <Text style={styles.date}>{hike.start_time ? formatDate(hike.start_time, false) : "Date unavailable"}</Text>
+              <Text style={styles.date}>{formatter.date(hike.start_time, false)}</Text>
             </View>
             {diff ? (
               <View style={[styles.diffBadge, { backgroundColor: diff.color }]}>
@@ -121,18 +129,18 @@ export default function HikeDetails() {
 
           <View style={styles.mainStats}>
               <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{distanceKm.toFixed(2)}</Text>
-                <Text style={styles.mainStatLab}>KILOMETERS</Text>
+                <Text style={styles.mainStatVal}>{distance.value}</Text>
+                <Text style={styles.mainStatLab}>{distance.longUnit.toUpperCase()}</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{formatDuration(durationMins)}</Text>
+                <Text style={styles.mainStatVal}>{formatter.durationMinutes(durationMins)}</Text>
                 <Text style={styles.mainStatLab}>DURATION</Text>
               </View>
              <View style={styles.divider} />
              <View style={styles.mainStat}>
-                <Text style={styles.mainStatVal}>{Math.round(feet).toLocaleString()}</Text>
-                <Text style={styles.mainStatLab}>FEET UP</Text>
+                <Text style={styles.mainStatVal}>{elevation.value}</Text>
+                <Text style={styles.mainStatLab}>{elevation.unit.toUpperCase()} UP</Text>
              </View>
           </View>
 
@@ -141,14 +149,14 @@ export default function HikeDetails() {
              <StatCard 
                icon="speedometer-outline" 
                label="AVERAGE PACE" 
-               value={pace > 0 && isFinite(pace) ? `${Math.floor(pace)}'${Math.round((pace % 1) * 60).toString().padStart(2, '0')}"` : "N/A"}
-               subValue="min / km"
+               value={averagePace.value}
+               subValue={averagePace.value === "N/A" ? undefined : averagePace.unit}
              />
              <StatCard 
                icon="trending-up-outline" 
                label="MAX ALTITUDE" 
-               value={maxAltFeet == null ? "N/A" : `${Math.round(maxAltFeet).toLocaleString()} ft`}
-               subValue={maxAltFeet == null ? "No altitude recorded" : "Peak elevation"}
+               value={maximumAltitude.text}
+               subValue={maxAltMeters == null ? "No altitude recorded" : "Peak elevation"}
              />
           </View>
 
@@ -166,6 +174,26 @@ export default function HikeDetails() {
           )}
 
 
+          {owner && !hike.is_pending && typeof id === "string" && hike.id === id &&
+            /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) && (
+              <TouchableOpacity accessibilityRole="button" disabled={deleting}
+                style={{ paddingVertical: 16, alignItems: "center" }}
+                onPress={() => Alert.alert("Delete this hike?", "This removes the completed recording and its points from your account. This cannot be undone.", [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Delete hike", style: "destructive", onPress: async () => {
+                    setDeleting(true);
+                    try {
+                      await api.hikes.deleteCompleted(owner, id);
+                      router.back();
+                    } catch {
+                      setDeleting(false);
+                      showToast("Deletion could not be confirmed. Reconnect and retry.", "error");
+                    }
+                  } },
+                ])}>
+                <Text style={{ color: THEME.error }}>{deleting ? "Deleting..." : "Delete hike"}</Text>
+              </TouchableOpacity>
+            )}
           <TouchableOpacity 
             style={styles.actionButton}
             onPress={() => {

@@ -1,8 +1,14 @@
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from typing import Annotated, Literal, Optional
 from datetime import datetime
 
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+UnitSystem = Literal["metric", "imperial"]
+
+
+def normalize_unit_system(value: object) -> UnitSystem:
+    """Keep legacy/missing profile documents readable without widening the API."""
+    return "imperial" if value == "imperial" else "metric"
 
 
 class UserBase(BaseModel):
@@ -12,7 +18,7 @@ class UserBase(BaseModel):
     profile_picture: Optional[str] = Field(default=None, max_length=2_048)
     bio: Optional[str] = Field(default=None, max_length=1_000)
     location: Optional[str] = Field(default=None, max_length=200)
-    units: str = Field(default="metric", pattern="^(metric|imperial)$")
+    units: UnitSystem = "metric"
     faved_hike_ids: list[Identifier] = Field(default_factory=list, max_length=1_000)
     role: Literal["user", "editor", "admin"] = "user"
 
@@ -27,7 +33,14 @@ class UserUpdate(BaseModel):
     profile_picture: Optional[str] = Field(default=None, max_length=2_048)
     bio: Optional[str] = Field(default=None, max_length=1_000)
     location: Optional[str] = Field(default=None, max_length=200)
-    units: Optional[str] = Field(default=None, pattern="^(metric|imperial)$")
+    units: Optional[UnitSystem] = None
+
+    @field_validator("units", mode="before")
+    @classmethod
+    def reject_null_units(cls, value):
+        if value is None:
+            raise ValueError("units must be metric or imperial")
+        return value
 
 class UserOut(UserBase):
     id: str

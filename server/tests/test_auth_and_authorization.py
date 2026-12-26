@@ -119,6 +119,12 @@ class AuthAndAuthorizationTests(unittest.TestCase):
         self.assertIn("access_token", result)
         self.assertEqual(result["user"].email, "walker@example.com")
         self.assertEqual(result["user"].role, "user")
+        with patch.object(auth_module, "verify_google_id_token", return_value={
+            **verified_payload, "sub": "different-google-account"
+        }):
+            with self.assertRaises(HTTPException) as mismatch:
+                self.run_async(google_login(GoogleLoginSchema(id_token="different-token")))
+            self.assertEqual(mismatch.exception.status_code, 403)
 
     def test_auth_failure(self):
         with patch.object(auth_module, "verify_google_id_token", side_effect=ValueError("bad token")):

@@ -10,7 +10,8 @@ import Mapbox, {
 } from "@rnmapbox/maps";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
-import { useLocalSearchParams, useFocusEffect } from "expo-router";
+import { useLocalSearchParams, useFocusEffect, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useToast } from "../../components/ToastProvider";
 import { SaveHikeModal } from "../../components/map/SaveHikeModal";
 import { MapControls } from "../../components/map/MapControls";
@@ -20,29 +21,46 @@ import { RecordingLayer } from "../../components/map/RecordingLayer";
 import { GuidedRouteLayer } from "../../components/map/GuidedRouteLayer";
 import { useHikeRecording } from "../../hooks/useHikeRecording";
 import { useRoutePlanning } from "../../hooks/useRoutePlanning";
+import { useMapRouteSelection } from "../../hooks/useMapRouteSelection";
+import { useAuth } from "../../context/AuthContext";
+import { useUnitFormatter } from "../../context/UnitPreferencesContext";
 import {
-  transformPath,
-  formatTime,
   getDistance,
   getRouteBounds,
-  findNearestRouteProgress,
-  splitRouteByProgressPoint,
-  getNearestRouteDistance,
-  getPathDistanceMeters,
 } from "../../utils/geo";
 import { THEME } from "@/constants/Theme";
 import { logger } from "@/utils/logger";
-import { api, PUBLIC_SHARE_BASE_URL } from "@/utils/api";
+import { api, PathifyError, PUBLIC_SHARE_BASE_URL } from "@/utils/api";
 import {
   recorderGpsFailureForCenterResult,
   type RecorderCenterResult,
 } from "@/utils/recording/startPreflight";
 import type { RoutePoint } from "@/types/domain";
-
-const MAPBOX_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN || "";
-Mapbox.setAccessToken(MAPBOX_TOKEN);
+import {
+  routeGeometryCanGuide,
+  validateRouteGeometry,
+} from "@/utils/routeGeometry";
+import {
+  buildRouteDistanceModel,
+  evaluateGuidanceTrack,
+  initialOffRouteGuidanceState,
+  splitRouteAtProgress,
+  type GuidanceObservation,
+} from "@/utils/routeGuidance";
+import { buildLiveSharePatch } from "@/utils/liveSharePayload";
 
 const initialCenter = [-2.103, 54.5582];
+
+function singleSearchParam(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function coordinateSearchParam(value: unknown, minimum: number, maximum: number): number | null {
+  const raw = singleSearchParam(value);
+  if (raw === null || raw.length === 0) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= minimum && parsed <= maximum ? parsed : null;
+}
 
 function RecordingKeepAwake() {
   useKeepAwake("pathify-recording", { suppressDeactivateWarnings: true });
@@ -51,7 +69,11 @@ function RecordingKeepAwake() {
 
 export default function MapScreen() {
   const params = useLocalSearchParams();
+  const router = useRouter();
+  const safeAreaInsets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const formatter = useUnitFormatter();
 
   const [isStyleLoaded, setIsStyleLoaded] = useState(false);
   const [mapStyle, setMapStyle] = useState(Mapbox.StyleURL.Outdoors);
@@ -119,8 +141,15 @@ export default function MapScreen() {
     setIsPlanning,
     isSnapToPath,
     setIsSnapToPath,
+    isRouting,
+    routePlanningState,
+    routePlanningMessage,
+    routeValidation,
+    routeGeometryMode,
+    routeGeometrySource,
+    canSaveRoute,
     plannedRoute,
-    planningSegments,
+    planningWaypoints,
     elevationData,
     totalElevationGain: planningElevationGain,
     planningStats,
@@ -130,22 +159,28 @@ export default function MapScreen() {
   } = useRoutePlanning(mapRef);
 
   const [guidedRoute, setGuidedRoute] = useState<number[][] | null>(null);
+  const [guidedRouteTitle, setGuidedRouteTitle] = useState<string | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [hikeTitle, setHikeTitle] = useState("");
   const [hikeDescription, setHikeDescription] = useState("");
   const [hikeDifficulty, setHikeDifficulty] = useState(3);
   const [isSaving, setIsSaving] = useState(false);
-  const [offRouteStrikeCount, setOffRouteStrikeCount] = useState(0);
   const [liveShareId, setLiveShareId] = useState<string | null>(null);
   const [isLiveSharing, setIsLiveSharing] = useState(false);
+  const guidedRouteValidation = useMemo(() => validateRouteGeometry(guidedRoute, {
+    mode: "stored",
+    source: "local_route_snapshot",
+  }), [guidedRoute]);
+  const canStartGuidedRoute = routeGeometryCanGuide(guidedRouteValidation);
+  const guidedRouteUnavailableReason = guidedRouteValidation.valid
+    ? ""
+    : guidedRouteValidation.message;
   const liveShareSnapshotRef = useRef<{
     route: number[][];
-    plannedRoute: number[][] | null;
     distanceKm: number;
     elevationGainM: number;
   }>({
     route: [],
-    plannedRoute: null,
     distanceKm: 0,
     elevationGainM: 0,
   });
@@ -219,20 +254,31 @@ export default function MapScreen() {
   useEffect(() => {
     liveShareSnapshotRef.current = {
       route: canonicalRecordedRoute,
-      plannedRoute: guidedRoute,
       distanceKm: boundDistanceM / 1000,
       elevationGainM: boundElevationGainM,
     };
-  }, [boundDistanceM, boundElevationGainM, canonicalRecordedRoute, guidedRoute]);
+  }, [boundDistanceM, boundElevationGainM, canonicalRecordedRoute]);
 
   const startGuidedRecording = useCallback(async () => {
-    if (!guidedRoute || guidedRoute.length === 0) return;
+    if (!guidedRouteValidation.valid || !routeGeometryCanGuide(guidedRouteValidation)) {
+      showToast(guidedRouteValidation.valid
+        ? "This route cannot be used for guidance."
+        : guidedRouteValidation.message, "error");
+      return;
+    }
     await contextStart();
-  }, [contextStart, guidedRoute]);
+  }, [contextStart, guidedRouteValidation, showToast]);
 
   const handleStartRecording = useCallback(async () => {
-    if (guidedRoute && guidedRoute.length > 0) {
-      const [startLng, startLat] = guidedRoute[0];
+    if (guidedRoute) {
+      if (!guidedRouteValidation.valid || !routeGeometryCanGuide(guidedRouteValidation)) {
+        showToast(guidedRouteValidation.valid
+          ? "This route cannot be used for guidance."
+          : guidedRouteValidation.message, "error");
+        return;
+      }
+      const validatedGuidedRoute = guidedRouteValidation.coordinates;
+      const [startLng, startLat] = validatedGuidedRoute[0];
       if (cameraRef.current) {
         cameraRef.current.setCamera({
           centerCoordinate: [startLng, startLat],
@@ -262,7 +308,7 @@ export default function MapScreen() {
       if (dist > 50) {
         Alert.alert(
           "Start Guided Hike",
-          `You are approximately ${Math.round(dist)}m from the trailhead. Start from your current location, or view the marked trailhead before walking there.`,
+          `You are approximately ${formatter.shortDistanceMeters(dist).text} from the trailhead. Start from your current location, or view the marked trailhead before walking there.`,
           [
             { text: "Cancel", style: "cancel" },
             {
@@ -291,7 +337,16 @@ export default function MapScreen() {
     }
 
     await contextStart();
-  }, [centerOnUser, contextStart, guidedRoute, reportStartPreflightFailure, startGuidedRecording]);
+  }, [
+    centerOnUser,
+    contextStart,
+    formatter,
+    guidedRoute,
+    guidedRouteValidation,
+    reportStartPreflightFailure,
+    showToast,
+    startGuidedRecording,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -303,64 +358,157 @@ export default function MapScreen() {
     }, [])
   );
 
+  const centerOnUserRef = useRef(centerOnUser);
+  centerOnUserRef.current = centerOnUser;
+
+  const routeSelection = useMapRouteSelection({
+    ownerId: user?.id,
+    routeIdParam: params.routeId,
+    onRoute: (route) => {
+      const coordinates = route.path.map((point) => [
+        point.lng,
+        point.lat,
+        point.altitude ?? 0,
+      ]);
+      const validation = validateRouteGeometry(coordinates, {
+        mode: "stored",
+        source: "local_route_snapshot",
+      });
+      if (!validation.valid || !routeGeometryCanGuide(validation)) {
+        setGuidedRoute(null);
+        setGuidedRouteTitle(null);
+        showToast(validation.valid
+          ? "This route cannot be used for guidance."
+          : validation.message, "error");
+        router.setParams({ routeId: undefined });
+        return;
+      }
+      setGuidedRoute(validation.coordinates);
+      setGuidedRouteTitle(route.title);
+      fitCameraToRoute(validation.coordinates);
+    },
+    onUnavailable: (reason) => {
+      setGuidedRoute(null);
+      setGuidedRouteTitle(null);
+      const message = reason === "missing"
+        ? "This route is not available for this account on this device. Open it again from Home or Saved Routes."
+        : reason === "stale"
+          ? "This route link is out of date on this device. Open the route again to refresh it."
+          : reason === "invalid_param"
+            ? "This route link is invalid. Open the route again from Home or Saved Routes."
+            : "This route could not be loaded safely. Open it again from Home or Saved Routes.";
+      showToast(message, "error");
+      router.setParams({ routeId: undefined });
+    },
+  });
+
+  const launchLatitude = coordinateSearchParam(params.latitude, -90, 90);
+  const launchLongitude = coordinateSearchParam(params.longitude, -180, 180);
+  const hasLaunchCoordinates = launchLatitude !== null && launchLongitude !== null;
+  const mapLaunchKey = routeSelection.hasRouteSelection
+    ? null
+    : hasLaunchCoordinates
+      ? `coordinate:${launchLatitude}:${launchLongitude}`
+      : "center-on-user";
+  const handledMapLaunchRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (params.selectedRoute) {
-      const parsed = JSON.parse(params.selectedRoute as string);
-      const transformed = transformPath(parsed);
-      setGuidedRoute(transformed);
-      if (transformed.length > 0) {
-        fitCameraToRoute(transformed);
-      }
+    if (mapLaunchKey === null || handledMapLaunchRef.current === mapLaunchKey) return;
+    handledMapLaunchRef.current = mapLaunchKey;
+
+    if (hasLaunchCoordinates) {
+      cameraRef.current?.setCamera({
+        centerCoordinate: [launchLongitude, launchLatitude],
+        animationDuration: 1000,
+      });
+      setCurrentZoom(18);
+      return;
     }
-    if (params.latitude && params.longitude) {
-      const lng = parseFloat(params.longitude as string);
-      const lat = parseFloat(params.latitude as string);
-      if (cameraRef.current) {
-        cameraRef.current.setCamera({
-          centerCoordinate: [lng, lat],
-          animationDuration: 1000,
-        });
-        setCurrentZoom(18);
-      }
-      if (params.autoStart === "true") {
-        void handleStartRecording();
-      }
+
+    void centerOnUserRef.current();
+  }, [hasLaunchCoordinates, launchLatitude, launchLongitude, mapLaunchKey]);
+
+  const guidedRouteModel = useMemo(() => (
+    guidedRoute ? buildRouteDistanceModel(guidedRoute) : null
+  ), [guidedRoute]);
+  const guidanceObservations = useMemo<GuidanceObservation[]>(() => {
+    if (!isRecording) return [];
+    let observations: GuidanceObservation[];
+    if (recordingPoints.length > 0) {
+      observations = recordingPoints.map((point) => ({
+        lng: point.lng,
+        lat: point.lat,
+        horizontalAccuracyMeters: point.horizontal_accuracy_m,
+        accepted: point.accepted === true,
+      }));
     } else {
-      void centerOnUser();
+      observations = canonicalRecordedRoute.map((point, index) => ({
+        lng: point[0],
+        lat: point[1],
+        horizontalAccuracyMeters: index === canonicalRecordedRoute.length - 1
+          ? gpsTelemetry.horizontalAccuracyM
+          : null,
+        accepted: true,
+      }));
     }
-  }, [centerOnUser, fitCameraToRoute, handleStartRecording, params.autoStart, params.latitude, params.longitude, params.selectedRoute]);
-
-  const guidedRouteProgress = useMemo(() => {
-    if (!guidedRoute || !isRecording || canonicalRecordedRoute.length === 0) return null;
-
-    const latestPoint = canonicalRecordedRoute[canonicalRecordedRoute.length - 1];
-    return findNearestRouteProgress(guidedRoute, latestPoint[0], latestPoint[1]);
-  }, [canonicalRecordedRoute, guidedRoute, isRecording]);
+    if (
+      recordingState.lifecycle !== "recording"
+      || recordingState.operational.gps !== "good"
+    ) {
+      observations.push({
+        lng: 0,
+        lat: 0,
+        horizontalAccuracyMeters: null,
+        accepted: false,
+      });
+    }
+    return observations;
+  }, [
+    canonicalRecordedRoute,
+    gpsTelemetry.horizontalAccuracyM,
+    isRecording,
+    recordingPoints,
+    recordingState.lifecycle,
+    recordingState.operational.gps,
+  ]);
+  const guidanceTrack = useMemo(() => {
+    if (!guidedRouteModel?.valid || !isRecording) {
+      return { progress: null, offRoute: initialOffRouteGuidanceState() };
+    }
+    return evaluateGuidanceTrack(guidedRouteModel.model, guidanceObservations);
+  }, [guidanceObservations, guidedRouteModel, isRecording]);
+  const guidedRouteProgress = guidanceTrack.progress;
 
   const { completedRoute: completedGuidedRoute, remainingRoute: remainingGuidedRoute } = useMemo(
-    () => splitRouteByProgressPoint(guidedRoute ?? [], guidedRouteProgress),
-    [guidedRouteProgress, guidedRoute]
+    () => guidedRouteModel?.valid
+      ? splitRouteAtProgress(guidedRouteModel.model, guidedRouteProgress)
+      : { completedRoute: null, remainingRoute: null },
+    [guidedRouteModel, guidedRouteProgress]
   );
 
-  const guidedDistanceToRoute = useMemo(() => {
-    if (!guidedRoute || !isRecording || canonicalRecordedRoute.length === 0) return null;
-    const latestPoint = canonicalRecordedRoute[canonicalRecordedRoute.length - 1];
-    return getNearestRouteDistance(guidedRoute, latestPoint[0], latestPoint[1]);
-  }, [canonicalRecordedRoute, guidedRoute, isRecording]);
-
-  const guidedRemainingDistanceKm = useMemo(() => {
-    if (!remainingGuidedRoute || remainingGuidedRoute.length < 2) return 0;
-    return getPathDistanceMeters(remainingGuidedRoute) / 1000;
-  }, [remainingGuidedRoute]);
-
-  const guidedProgressPercent = useMemo(() => {
-    if (!guidedRoute || guidedRoute.length < 2 || !guidedRouteProgress) return 0;
-    return ((guidedRouteProgress.segmentIndex + guidedRouteProgress.segmentT) / (guidedRoute.length - 1)) * 100;
-  }, [guidedRouteProgress, guidedRoute]);
+  const guidedDistanceToRoute = guidanceTrack.offRoute.status === "unknown"
+    ? null
+    : guidanceTrack.offRoute.distanceToRouteMeters;
+  const guidedRemainingDistanceKm = guidedRouteProgress
+    ? guidedRouteProgress.remainingDistanceMeters / 1000
+    : guidedRouteModel?.valid ? guidedRouteModel.model.totalDistanceMeters / 1000 : 0;
+  const guidedProgressPercent = (guidedRouteProgress?.progressFraction ?? 0) * 100;
 
   const shouldFollowGuidedRoute = Boolean(guidedRoute && isRecording && !isLocked);
 
   const recenterGuidedRoute = useCallback(() => {
+    const latestPoint = canonicalRecordedRoute[canonicalRecordedRoute.length - 1];
+    if (
+      guidanceTrack.offRoute.shouldOfferRejoin
+      && latestPoint
+      && guidedRouteProgress
+    ) {
+      fitCameraToRoute([
+        [latestPoint[0], latestPoint[1]],
+        guidedRouteProgress.nearestExpectedPoint,
+      ]);
+      return;
+    }
     if (remainingGuidedRoute && remainingGuidedRoute.length > 1) {
       fitCameraToRoute(remainingGuidedRoute);
       return;
@@ -369,23 +517,14 @@ export default function MapScreen() {
     if (guidedRoute && guidedRoute.length > 1) {
       fitCameraToRoute(guidedRoute);
     }
-  }, [fitCameraToRoute, guidedRoute, remainingGuidedRoute]);
-
-  useEffect(() => {
-    if (!guidedRoute || !isRecording || guidedDistanceToRoute === null) {
-      setOffRouteStrikeCount(0);
-      return;
-    }
-
-    if (guidedDistanceToRoute > 40) {
-      setOffRouteStrikeCount((count) => Math.min(count + 1, 3));
-      return;
-    }
-
-    setOffRouteStrikeCount(0);
-  }, [guidedDistanceToRoute, guidedRoute, isRecording]);
-
-  const isOffRoute = offRouteStrikeCount >= 2;
+  }, [
+    canonicalRecordedRoute,
+    fitCameraToRoute,
+    guidanceTrack.offRoute.shouldOfferRejoin,
+    guidedRoute,
+    guidedRouteProgress,
+    remainingGuidedRoute,
+  ]);
 
   const toRoutePoints = useCallback((path: number[][] | null): RoutePoint[] => {
     if (!path) return [];
@@ -419,19 +558,29 @@ export default function MapScreen() {
     try {
       updateOperationalState({ share: "starting" });
       const payload = await api.hikes.startLiveShare({
-        title: typeof params.routeName === "string" ? params.routeName : "Live Hike",
+        title: guidedRouteTitle ?? "Live Hike",
         start_time: new Date().toISOString(),
         planned_route: toRoutePoints(guidedRoute),
         terrain_tags: [],
       });
       setLiveShareId(payload.share_id);
+      const shareLink = payload.share_url?.startsWith("https://")
+        ? payload.share_url
+        : PUBLIC_SHARE_BASE_URL.startsWith("https://")
+          ? `${PUBLIC_SHARE_BASE_URL}/live/${payload.share_id}`
+          : null;
+      if (!shareLink) {
+        await api.hikes.stopLiveShare(payload.share_id);
+        setLiveShareId(null);
+        setIsLiveSharing(false);
+        updateOperationalState({ share: "ended" });
+        showToast("A public sharing link is unavailable. Sharing stopped.", "error");
+        return;
+      }
       setIsLiveSharing(true);
       updateOperationalState({ share: "active" });
-      const shareLink = payload.share_url || (PUBLIC_SHARE_BASE_URL
-        ? `${PUBLIC_SHARE_BASE_URL}/live/${payload.share_id}`
-        : `pathify://live/${payload.share_id}`);
       await NativeShare.share({
-        message: `Follow my live hike: ${shareLink}`,
+        message: `Follow my hike and send a cheer on Pathify: ${shareLink}`,
       });
       showToast("Live sharing started.", "success");
     } catch (error) {
@@ -439,7 +588,41 @@ export default function MapScreen() {
       updateOperationalState({ share: "error" });
       showToast("Could not start live sharing.", "error");
     }
-  }, [guidedRoute, isLiveSharing, isRecording, liveShareId, params.routeName, showToast, toRoutePoints, updateOperationalState]);
+  }, [guidedRoute, guidedRouteTitle, isLiveSharing, isRecording, liveShareId, showToast, toRoutePoints, updateOperationalState]);
+
+  useEffect(() => {
+    if (!isLiveSharing || !liveShareId || !isRecording) return;
+    let disposed = false;
+    let pending = false;
+    let count = 0;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const session = await api.hikes.getLiveShare(liveShareId);
+        if (disposed) return;
+        if (!session.is_live) {
+          setIsLiveSharing(false);
+          setLiveShareId(null);
+          updateOperationalState({ share: "ended" });
+        } else if (session.cheer_count > count) {
+          count = session.cheer_count;
+          showToast(`${count} ${count === 1 ? "cheer" : "cheers"} for your hike!`, "success");
+        }
+      } catch (error) {
+        if (!disposed && error instanceof PathifyError && [404, 410].includes(error.status ?? 0)) {
+          setIsLiveSharing(false);
+          setLiveShareId(null);
+          updateOperationalState({ share: "ended" });
+          showToast("The live link is no longer available.", "info");
+        }
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = setInterval(refresh, 15000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [isLiveSharing, liveShareId, isRecording, showToast, updateOperationalState]);
 
   useEffect(() => {
     if (!isLiveSharing || !liveShareId || !isRecording) return;
@@ -447,21 +630,15 @@ export default function MapScreen() {
     const intervalId = setInterval(() => {
       const snapshot = liveShareSnapshotRef.current;
       const route = snapshot.route;
-      if (route.length === 0) return;
-
-      const latestPoint = route[route.length - 1];
-      void api.hikes.updateLiveShare(liveShareId, {
-        latest_point: {
-          lng: latestPoint[0],
-          lat: latestPoint[1],
-          altitude: latestPoint[2] ?? null,
-          timestamp: typeof latestPoint[3] === "string" ? latestPoint[3] : new Date().toISOString(),
-        },
-        path: toRoutePoints(route),
-        planned_route: toRoutePoints(snapshot.plannedRoute),
-        distance_km: snapshot.distanceKm,
-        elevation_gain_m: snapshot.elevationGainM,
-      }).catch((error) => {
+      // Never present an old fix as newly observed on a timer tick.
+      if (typeof route.at(-1)?.[3] !== "string") return;
+      const patch = buildLiveSharePatch(
+        toRoutePoints(route.slice(-2)),
+        snapshot.distanceKm,
+        snapshot.elevationGainM
+      );
+      if (!patch) return;
+      void api.hikes.updateLiveShare(liveShareId, patch).catch((error) => {
         logger.warn("Failed to update live sharing snapshot", error);
       });
     }, 5000);
@@ -544,8 +721,10 @@ export default function MapScreen() {
         style={styles.map}
         styleURL={mapStyle}
         surfaceView={false}
-        logoEnabled={false}
-        attributionEnabled={false}
+        logoEnabled={true}
+        logoPosition={{ top: safeAreaInsets.top + 8, left: 8 }}
+        attributionEnabled={true}
+        attributionPosition={{ top: safeAreaInsets.top + 8, right: 8 }}
         compassEnabled={false}
         scaleBarEnabled={false}
         pitchEnabled={!isLocked && viewMode === "3d"}
@@ -560,7 +739,9 @@ export default function MapScreen() {
         <Camera
           ref={cameraRef}
           defaultSettings={{ centerCoordinate: initialCenter, zoomLevel: 18, pitch: 0 }}
-          followUserLocation={(!params.latitude && !params.longitude) || shouldFollowGuidedRoute}
+          followUserLocation={
+            (!hasLaunchCoordinates && !routeSelection.hasRouteSelection) || shouldFollowGuidedRoute
+          }
           followUserMode={viewMode === "3d" ? Mapbox.UserTrackingMode.FollowWithHeading : Mapbox.UserTrackingMode.Follow}
           followZoomLevel={shouldFollowGuidedRoute ? 16.5 : currentZoom}
           pitch={viewPitch}
@@ -576,7 +757,12 @@ export default function MapScreen() {
               remainingRoute={isRecording ? remainingGuidedRoute : null}
             />
             <RecordingLayer isRecording={isRecording} recordedRoute={canonicalRecordedRoute} startPoint={startPoint} />
-            <PlanningLayer isPlanning={isPlanning} plannedRoute={plannedRoute} planningSegments={planningSegments} />
+            <PlanningLayer
+              isPlanning={isPlanning}
+              plannedRoute={plannedRoute}
+              planningWaypoints={planningWaypoints}
+              routeGeometryMode={routeGeometryMode}
+            />
           </>
         )}
       </MapView>
@@ -595,6 +781,10 @@ export default function MapScreen() {
         setIsPlanning={setIsPlanning}
         isSnapToPath={isSnapToPath}
         setIsSnapToPath={setIsSnapToPath}
+        isRouting={isRouting}
+        routePlanningState={routePlanningState}
+        routePlanningMessage={routePlanningMessage}
+        canSaveRoute={canSaveRoute}
         showStatsBox={showStatsBox}
         setShowStatsBox={setShowStatsBox}
         mapBearing={mapBearing}
@@ -613,19 +803,36 @@ export default function MapScreen() {
         startRecording={handleStartRecording}
         finishRecording={() => finishRecording(recordingElevationGain)}
         undoPlanning={undoPlanning}
-        onSaveRoute={() => setShowSaveModal(true)}
+        onSaveRoute={() => {
+          if (!canSaveRoute || !routeValidation.valid) {
+            showToast(routePlanningMessage, "error");
+            return;
+          }
+          setShowSaveModal(true);
+        }}
         onCancelPlanning={onCancelPlanning}
         planningStats={planningStats}
         currentDistance={boundDistanceM}
         elapsedTime={boundElapsedTimeS}
-        formatTime={formatTime}
         status={status}
         guidedRoute={guidedRoute}
-        setGuidedRoute={setGuidedRoute}
+        guidedRouteTitle={guidedRouteTitle}
+        guidedDistanceKm={guidedRouteValidation.valid ? guidedRouteValidation.distanceMeters / 1000 : undefined}
+        canStartGuidedRoute={canStartGuidedRoute}
+        guidedRouteUnavailableReason={guidedRouteUnavailableReason}
+        setGuidedRoute={(route: number[][] | null) => {
+          setGuidedRoute(route);
+          if (!route) {
+            setGuidedRouteTitle(null);
+            router.setParams({ routeId: undefined });
+          }
+        }}
         guidedRemainingDistanceKm={guidedRoute ? guidedRemainingDistanceKm : 0}
         guidedProgressPercent={guidedProgressPercent}
         guidedDistanceToRouteM={guidedDistanceToRoute}
-        isOffRoute={isOffRoute}
+        guidanceStatus={guidanceTrack.offRoute.status}
+        guidanceStatusReason={formatter.guidanceReason(guidanceTrack.offRoute)}
+        shouldOfferRejoin={guidanceTrack.offRoute.shouldOfferRejoin}
         recenterGuidedRoute={recenterGuidedRoute}
         onToggleLiveShare={handleToggleLiveShare}
         isLiveSharing={isLiveSharing}
@@ -655,9 +862,11 @@ export default function MapScreen() {
         setHikeDifficulty={setHikeDifficulty}
         isSaving={isSaving}
         setIsSaving={setIsSaving}
-        planningStats={planningStats}
         totalElevationGain={planningElevationGain}
         plannedRoute={plannedRoute}
+        planningWaypoints={planningWaypoints}
+        routeGeometryMode={routeGeometryMode}
+        routeGeometrySource={routeGeometrySource}
         elevationData={elevationData}
       />
     </View>

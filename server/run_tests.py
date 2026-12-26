@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 
 
@@ -42,6 +43,8 @@ def main() -> int:
     print(f"Failed : {len(result.failures)}")
     print(f"Errors : {len(result.errors)}")
     print(f"Skipped: {len(result.skipped)}")
+    for reason, count in Counter(reason for _, reason in result.skipped).items():
+        print(f"  {count} skipped because {reason}")
 
     required_integration_missing = args.require_mongo_integration and bool(result.skipped)
     if required_integration_missing:
@@ -49,7 +52,7 @@ def main() -> int:
         return 1
 
     if result.wasSuccessful():
-        print("Status : OK")
+        print("Status : OK (partial coverage)" if result.skipped else "Status : OK")
         return 0
 
     print("Status : FAILED")

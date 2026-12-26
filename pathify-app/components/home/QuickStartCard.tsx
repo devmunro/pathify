@@ -8,8 +8,8 @@ interface QuickStartCardProps {
 }
 
 /**
- * Prominent card for initiating a new hike recording with minimal friction.
- * Automatically centers on the user's current coordinates if available.
+ * Opens the recording map and optionally centers it. Recording always requires
+ * a separate, explicit press on the map screen.
  * @param userCoords Optional user coordinates to pre-center the map.
  */
 export const QuickStartCard: React.FC<QuickStartCardProps> = ({ userCoords }) => {
@@ -21,13 +21,15 @@ export const QuickStartCard: React.FC<QuickStartCardProps> = ({ userCoords }) =>
         params: userCoords ? { 
           latitude: userCoords.latitude, 
           longitude: userCoords.longitude,
-          autoStart: "true"
         } : {}
       })}
+      accessibilityRole="button"
+      accessibilityLabel="Open hike recording map"
+      accessibilityHint="Centers the map; recording starts only after you press Record Hike"
     >
       <View>
-        <Text style={styles.qsLabel}>ADVENTURE STARTS HERE</Text>
-        <Text style={styles.qsTitle}>Quick Start Hike</Text>
+        <Text style={styles.qsLabel}>GET READY TO HIKE</Text>
+        <Text style={styles.qsTitle}>Open Recording Map</Text>
       </View>
       <View style={styles.qsIconBox}>
          <View style={styles.qsDot} />

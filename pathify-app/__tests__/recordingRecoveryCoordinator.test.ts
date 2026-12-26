@@ -67,6 +67,7 @@ function createRecoveredRecording(
     points: [],
     session: {
       hikeId: "hike-1",
+      ownerId: "owner-1",
       deviceSessionId: "session-existing",
       segmentId: "segment-existing",
       nextSequence: 1,

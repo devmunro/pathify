@@ -4,6 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { getDistance } from "../../utils/geo";
 import type { HikeSummary, UserCoordinates } from "@/types/domain";
+import { useUnitFormatter } from "@/context/UnitPreferencesContext";
 
 interface HikeListItemProps {
   trail: HikeSummary;
@@ -20,6 +21,16 @@ export const HikeListItem: React.FC<HikeListItemProps> = ({
   toggleFave, 
   isFaved,
 }) => {
+  const formatter = useUnitFormatter();
+  const proximityMeters = userCoords && trail.path.length > 0
+    ? getDistance(
+      userCoords.latitude,
+      userCoords.longitude,
+      trail.path[0].lat,
+      trail.path[0].lng
+    )
+    : null;
+
   return (
     <TouchableOpacity style={styles.trailItem}>
       {trail.image_url ? (
@@ -32,11 +43,11 @@ export const HikeListItem: React.FC<HikeListItemProps> = ({
           <Text style={styles.trailName} numberOfLines={1}>{trail.title}</Text>
         </View>
         <Text style={styles.trailMeta}>
-          {trail.distance_km?.toFixed(1)} km
+          {formatter.distanceKilometers(trail.distance_km, { maximumFractionDigits: 1 }).text}
         </Text>
-        {userCoords && trail.path && (
-           <Text style={[styles.distAway, getDistance(userCoords.latitude, userCoords.longitude, trail.path[0].lat, trail.path[0].lng) < 500 ? { color: THEME.success, fontWeight: "700" } : {}]}>
-              {(getDistance(userCoords.latitude, userCoords.longitude, trail.path[0].lat, trail.path[0].lng) / 1000).toFixed(1)}km away
+        {proximityMeters !== null && (
+           <Text style={[styles.distAway, proximityMeters < 500 ? { color: THEME.success, fontWeight: "700" } : {}]}>
+              {formatter.distanceMeters(proximityMeters, { maximumFractionDigits: 1 }).text} away
            </Text>
         )}
       </View>

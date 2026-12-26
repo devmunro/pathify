@@ -1,3 +1,6 @@
+import { mergedPlans, removePlan } from "@/utils/localPlannedRoutes";
+import { syncManager } from "@/utils/syncManager";
+import { useOfflineLibrary } from "@/hooks/useOfflineLibrary";
 import React, { useState, useEffect, useCallback } from "react";
 import { 
   View, 
@@ -23,6 +26,9 @@ import type { HikeSummary, SavedHike } from "@/types/domain";
 import { logger } from "@/utils/logger";
 import { refreshAppState } from "../../utils/appRefresh";
 import { APP_LIMITS } from "@/constants/appLimits";
+import { useAuth } from "../../context/AuthContext";
+import { routeMapLocation, storeRouteForNavigation } from "../../utils/routeNavigation";
+import { useUnitFormatter } from "../../context/UnitPreferencesContext";
 
 
 /**
@@ -31,6 +37,13 @@ import { APP_LIMITS } from "@/constants/appLimits";
  */
 export default function FavoriteRoutesScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  return <RouteList key={user?.id ?? "signed-out"} owner={user?.id} insets={insets} />;
+}
+
+function RouteList({owner, insets}: {owner?: string; insets: ReturnType<typeof useSafeAreaInsets>}) {
+  const user = owner ? {id: owner} : undefined;
+  const formatter = useUnitFormatter();
   const [plannedHikes, setPlannedHikes] = useState<SavedHike[]>([]);
   const [favedHikes, setFavedHikes] = useState<SavedHike[]>([]);
   const [activeTab, setActiveTab] = useState<"saved" | "favorites">("saved");
@@ -40,6 +53,7 @@ export default function FavoriteRoutesScreen() {
   const [hasLoadedFaved, setHasLoadedFaved] = useState(false);
   const [error, setError] = useState<PathifyError | null>(null);
   const isFocused = useIsFocused();
+  const maps = useOfflineLibrary(user?.id, isFocused);
   const { showToast } = useToast();
 
   const shapeSavedHikes = useCallback((items: HikeSummary[], savedType: SavedHike["savedType"]): SavedHike[] =>
@@ -54,6 +68,15 @@ export default function FavoriteRoutesScreen() {
 
   const loadData = useCallback(async (forceRefresh = false) => {
     try {
+      // Re-read durable plans when returning from the map, even with a warm network cache.
+      if (owner && activeTab === "saved") {
+        const cached = await api.cache.get<HikeSummary[]>("/hike/user-planned");
+        const local = await mergedPlans(owner, cached ?? []);
+        if (local.length) {
+          setPlannedHikes(shapeSavedHikes(local, "planned"));
+          setLoading(false);
+        }
+      }
       // If we already have data for the active tab and it's not a force refresh, skip
       if (!forceRefresh) {
         if (activeTab === "saved" && hasLoadedPlanned) return;
@@ -70,7 +93,7 @@ export default function FavoriteRoutesScreen() {
         ]);
 
         let warmedFromCache = false;
-        if (cachedPlanned && cachedPlanned.length > 0) {
+        if (!owner && cachedPlanned && cachedPlanned.length > 0) {
           setPlannedHikes(shapeSavedHikes(cachedPlanned, "planned"));
           setHasLoadedPlanned(true);
           warmedFromCache = true;
@@ -91,7 +114,7 @@ export default function FavoriteRoutesScreen() {
           api.hikes.getUserPlanned(),
           api.users.getFaves(),
         ]);
-        setPlannedHikes(shapeSavedHikes(userPlanned, "planned"));
+        setPlannedHikes(shapeSavedHikes(owner ? await mergedPlans(owner, userPlanned) : userPlanned, "planned"));
         setFavedHikes(shapeSavedHikes(faves, "faved"));
         setHasLoadedPlanned(true);
         setHasLoadedFaved(true);
@@ -107,7 +130,7 @@ export default function FavoriteRoutesScreen() {
 
       if (activeTab === "saved" && !hasLoadedPlanned) {
         const userPlanned = await api.hikes.getUserPlanned();
-        setPlannedHikes(shapeSavedHikes(userPlanned, "planned"));
+        setPlannedHikes(shapeSavedHikes(owner ? await mergedPlans(owner, userPlanned) : userPlanned, "planned"));
         setHasLoadedPlanned(true);
       }
     } catch (e) {
@@ -124,20 +147,27 @@ export default function FavoriteRoutesScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [activeTab, favedHikes.length, hasLoadedFaved, hasLoadedPlanned, plannedHikes.length, shapeSavedHikes, showToast]);
+  }, [owner, activeTab, favedHikes.length, hasLoadedFaved, hasLoadedPlanned, plannedHikes.length, shapeSavedHikes, showToast]);
 
   useEffect(() => {
     if (isFocused) loadData();
   }, [isFocused, loadData]);
 
   const handleRefresh = async () => {
-    await refreshAppState();
+    if (user?.id) {
+      await refreshAppState(user.id);
+    }
     await loadData(true);
   };
 
-  const currentHikes = activeTab === "saved" ? plannedHikes : favedHikes;
+  const remote = activeTab === "saved" ? plannedHikes : favedHikes;
+  const downloads = maps.entries.filter(x => x.route.savedType === (activeTab === "saved" ? "planned" : "faved"));
+  const currentHikes = [
+    ...downloads.map(x => x.route),
+    ...remote.filter(route => !downloads.some(x => x.route.id === route.id)),
+  ];
 
-  if (error && currentHikes.length === 0 && !loading) {
+  if (error && currentHikes.length === 0 && !loading && !maps.error) {
     return (
       <ErrorState
         title={error.type === "NETWORK" ? "Saved Routes Unavailable" : "Couldn't Load Routes"}
@@ -160,11 +190,13 @@ export default function FavoriteRoutesScreen() {
       <View style={styles.statsRow}>
         <View style={styles.statItem}>
           <Text style={styles.statLabel}>DISTANCE</Text>
-          <Text style={styles.statValue}>{item.distance_km?.toFixed(1)} km</Text>
+          <Text style={styles.statValue}>
+            {formatter.distanceKilometers(item.distance_km, { maximumFractionDigits: 1 }).text}
+          </Text>
         </View>
         <View style={styles.statItem}>
           <Text style={styles.statLabel}>ELEVATION</Text>
-          <Text style={styles.statValue}>{item.elevation_gain_m?.toFixed(0)} m</Text>
+          <Text style={styles.statValue}>{formatter.elevationMeters(item.elevation_gain_m).text}</Text>
         </View>
         <View style={styles.statItem}>
           <Text style={styles.statLabel}>DIFFICULTY</Text>
@@ -185,12 +217,8 @@ export default function FavoriteRoutesScreen() {
       }
 
       const res = await api.users.fave(hikeId);
-      if ("queued" in res && res.queued) {
-        showToast("Favorite update queued", "info");
-      } else {
-        const updatedFaves = "faves" in res && Array.isArray(res.faves) ? res.faves : [];
-        showToast(updatedFaves.includes(hikeId) ? "Added to favorites" : "Removed from favorites", "success");
-      }
+      const updatedFaves = Array.isArray(res.faves) ? res.faves : [];
+      showToast(updatedFaves.includes(hikeId) ? "Added to favorites" : "Removed from favorites", "success");
       
       // Force refresh for the active tab to show changes
       loadData(true); 
@@ -202,6 +230,10 @@ export default function FavoriteRoutesScreen() {
   };
 
   const deleteRoute = async (hikeId: string) => {
+    if (maps.entries.some(x => x.route.id === hikeId)) {
+      showToast("Remove the offline map before deleting this route.", "info");
+      return;
+    }
     showToast(
       "Confirm deletion of route?", 
       "info", 
@@ -212,12 +244,12 @@ export default function FavoriteRoutesScreen() {
             // Optimistic UI update
             setPlannedHikes(prev => prev.filter(h => h.id !== hikeId));
             
-            const res = await api.hikes.deletePlannedRoute(hikeId);
-            if ("queued" in res && res.queued) {
-              showToast("Delete queued (offline)", "info");
+            if (owner && await removePlan(owner, hikeId)) {
+              void syncManager.processQueue(owner).catch(() => showToast("Deletion pending sync.", "info"));
             } else {
-              showToast("Route deleted successfully", "success");
+              await api.hikes.deletePlannedRoute(hikeId);
             }
+            showToast("Route deleted successfully", "success");
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           } catch (e) {
             logger.warn("Failed to delete planned route", e);
@@ -230,18 +262,29 @@ export default function FavoriteRoutesScreen() {
     );
   };
 
-  const renderItem = ({ item }: { item: SavedHike }) => (
+  const openRoute = (route: SavedHike) => {
+    void (async () => {
+      if (!user?.id) {
+        showToast("Sign in again before opening this route.", "error");
+        return;
+      }
+      try {
+        await storeRouteForNavigation(user.id, route);
+        router.push(routeMapLocation(route.id));
+      } catch (routeError) {
+        logger.warn("Could not prepare the selected saved route", routeError);
+        showToast("This route could not be opened safely. Refresh Saved Routes and try again.", "error");
+      }
+    })();
+  };
+
+  const renderItem = ({ item }: { item: SavedHike }) => {
+    const pack = maps.entries.find(x => x.route.id === item.id);
+    return (
+    <View style={styles.card}>
     <TouchableOpacity 
-      style={styles.card} 
-      onPress={() => router.push({
-        pathname: "/map",
-        params: { 
-          selectedRoute: JSON.stringify(item.path),
-          routeName: item.title,
-          latitude: item.path?.[0]?.lat,
-          longitude: item.path?.[0]?.lng
-        }
-      })}
+      accessibilityLabel={`Open ${item.title} on the map`}
+      onPress={() => openRoute(item)}
     >
       <View style={styles.cardImage}>
         <View style={styles.cardOverlay}>
@@ -272,8 +315,36 @@ export default function FavoriteRoutesScreen() {
       </View>
       
       {renderStats(item)}
+      {item.is_pending && <Text style={{paddingHorizontal: 16}}>Saved on device · Sync pending</Text>}
     </TouchableOpacity>
-  );
+    {maps.available && (
+      <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+        <Text style={{ color: THEME.text_dim }}>
+          {pack
+            ? `Offline map · ${pack.state} · ${pack.percent}% · ${(pack.bytes / 1048576).toFixed(1)} MB`
+            : "Map size unknown until download starts"}
+        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 20 }}>
+          {pack?.state !== "ready" && (
+            <TouchableOpacity accessibilityRole="button" style={{ paddingVertical: 14 }}
+              onPress={() => void maps.update(!pack ? "download" : pack.state === "downloading" ? "pause" : "resume", item)}>
+              <Text style={{ fontWeight: "700", color: THEME.primary }}>
+                {!pack ? "Download offline map" : pack.state === "downloading" ? "Pause" : pack.state === "failed" ? "Retry" : "Resume"}
+              </Text>
+            </TouchableOpacity>
+          )}
+          {pack && (
+            <TouchableOpacity accessibilityRole="button" style={{ paddingVertical: 14 }}
+              onPress={() => void maps.update("delete", item)}>
+              <Text style={{ color: THEME.error }}>Remove offline map</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+    )}
+    </View>
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -306,6 +377,11 @@ export default function FavoriteRoutesScreen() {
         </TouchableOpacity>
       </View>
 
+      {maps.error && (
+        <TouchableOpacity onPress={() => void maps.update("refresh")} style={{ padding: 16 }}>
+          <Text style={{ color: THEME.error }}>Could not update offline maps. Tap to retry.</Text>
+        </TouchableOpacity>
+      )}
       {loading && currentHikes.length === 0 ? (
         <View style={styles.centered}><ActivityIndicator color={THEME.primary} size="large" /></View>
       ) : (

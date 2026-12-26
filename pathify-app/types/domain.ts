@@ -1,4 +1,5 @@
 export type UserRole = "user" | "editor" | "admin" | (string & {});
+export type UnitSystem = "metric" | "imperial";
 
 export type {
   CoordinateDTO,
@@ -16,6 +17,7 @@ export type StoredUser = {
   name?: string;
   profile_picture?: string | null;
   role?: UserRole;
+  units?: UnitSystem;
   [key: string]: unknown;
 };
 
@@ -51,6 +53,7 @@ export type HikeSummary = {
   start_time?: string;
   image_url?: string;
   is_pending?: boolean;
+  highest_altitude_m?: number | null;
 };
 
 export type SavedHike = HikeSummary & {
@@ -71,16 +74,13 @@ export type ActivityFeed = {
   total_elevation: number;
 };
 
-export type QueuedMutationResult = {
-  queued: true;
-};
-
 export type LiveSessionStartResponse = {
   share_id: string;
   share_url: string;
 };
 
 export type LiveSession = {
+  ended_at?: string | null;
   title: string;
   start_time: string;
   distance_km: number;

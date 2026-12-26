@@ -1,7 +1,7 @@
 {
   "expo": {
     "owner": "devmunro",
-    "name": "pathify",
+    "name": "Pathify",
     "slug": "pathify",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -33,16 +33,15 @@
     },
     "plugins": [
       "expo-router",
-      "@rnmapbox/maps",
       [
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#fbf9f1",
           "dark": {
-            "backgroundColor": "#000000"
+            "backgroundColor": "#fbf9f1"
           }
         }
       ],
@@ -73,6 +72,7 @@
       "eas": {
         "projectId": "0f9978a9-0f5d-4165-a697-205bb1da02d9"
       }
-    }
+    },
+    "description": "Find your path. Explore the world."
   }
 }

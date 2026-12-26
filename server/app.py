@@ -1,11 +1,14 @@
 import os
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+import asyncio
+from contextlib import suppress
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from core.config import ALLOWED_HOSTS, API_DOCS_ENABLED, CORS_ALLOWED_ORIGINS, MAX_REQUEST_BODY_BYTES
 from db import db
@@ -14,6 +17,7 @@ from routes.editor import router as editor_router
 from routes.health import router as health_router
 from routes.hikes import router as hike_router
 from routes.user import router as user_router
+from services.account_data import router as account_router, deletion_worker
 from services.observability import configure_logging, get_logger
 from services.startup_validation import validate_runtime_config
 
@@ -56,9 +60,10 @@ async def request_logging_middleware(request: Request, call_next):
         logger.error("Error reading request stream request_id=%s error=%s", request_id, exc)
         return JSONResponse(status_code=400, content={"detail": "Bad request"})
 
-    async def receive():
-        return {"type": "http.request", "body": bytes(body_bytes), "more_body": False}
-    request._receive = receive
+    # BaseHTTPMiddleware binds a cached receive wrapper before dispatch. Once
+    # request.stream() is consumed it will otherwise send an empty body to the
+    # downstream router, making every JSON command fail as a spurious 422.
+    request._body = bytes(body_bytes)
 
     # 2. Enforce query parameter validation
     if request.query_params:
@@ -89,7 +94,7 @@ async def request_logging_middleware(request: Request, call_next):
         "request.started request_id=%s method=%s path=%s",
         request_id,
         request.method,
-        request.url.path,
+        _log_path(request),
     )
     response = await call_next(request)
     response.headers["x-request-id"] = request_id
@@ -97,10 +102,41 @@ async def request_logging_middleware(request: Request, call_next):
         "request.completed request_id=%s method=%s path=%s status=%s",
         request_id,
         request.method,
-        request.url.path,
+        _log_path(request),
         response.status_code,
     )
     return response
+
+
+def _log_path(request: Request) -> str:
+    return "/hike/live/[REDACTED]" if "/live/" in request.url.path else request.url.path
+
+
+_LIVE_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+}
+
+
+@app.middleware("http")
+async def live_privacy_headers(request: Request, call_next):
+    response = await call_next(request)
+    if "/live/" in request.url.path:
+        response.headers.update(_LIVE_HEADERS)
+    return response
+
+
+@app.get("/live/{share_id}", include_in_schema=False)
+async def live_page(share_id: UUID):
+    return FileResponse(Path(__file__).with_name("live.html"), headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    })
+
+
+@app.get("/viewer.js", include_in_schema=False)
+async def viewer_script():
+    return FileResponse(Path(__file__).with_name("viewer.js"), media_type="text/javascript")
 
 
 @app.exception_handler(HTTPException)
@@ -110,7 +146,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         "request.http_error request_id=%s method=%s path=%s status=%s detail=%s",
         request_id,
         request.method,
-        request.url.path,
+        _log_path(request),
         exc.status_code,
         exc.detail,
     )
@@ -127,11 +163,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         "request.unhandled_error request_id=%s method=%s path=%s error=%s",
         request_id,
         request.method,
-        request.url.path,
+        _log_path(request),
         exc,
     )
     return JSONResponse(
         status_code=500,
+        headers=_LIVE_HEADERS if "/live/" in request.url.path else None,
         content={"detail": "Internal server error", "request_id": request_id},
     )
 
@@ -142,6 +179,7 @@ def hello():
     return {"message": "Welcome to the Pathify API"}
 
 
+app.include_router(account_router, prefix="/users", tags=["Account data"])
 app.include_router(auth_router, prefix="/auth", tags=["Authentication"])
 app.include_router(hike_router, prefix="/hike", tags=["Hikes"])
 app.include_router(user_router, prefix="/users", tags=["Users"])
@@ -155,6 +193,16 @@ async def startup_db_client():
     from services.database_migrations import apply_database_schema
     await apply_database_schema(db)
     logger.info("startup.indices_verified")
+    app.state.deletion_worker = asyncio.create_task(deletion_worker())
+
+
+@app.on_event("shutdown")
+async def stop_cleanup():
+    worker = getattr(app.state, "deletion_worker", None)
+    if worker:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
 
 
 if __name__ == "__main__":

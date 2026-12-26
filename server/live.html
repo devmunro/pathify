@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Follow a hike · Pathify</title>
+<style>
+body{margin:0;background:#faf9f3;color:#142e1d;font:17px/1.5 system-ui}
+main{max-width:540px;margin:auto;padding:6vh 6vw}
+strong{font-size:32px;letter-spacing:-.06em;color:#215931}
+h1{font-size:clamp(30px,6vw,46px);line-height:1.1;overflow-wrap:anywhere}
+#status{margin-top:3rem;color:#526647}
+dl{display:flex;justify-content:space-between;background:white;padding:20px;border-radius:18px}
+dt{font-size:13px;color:#526647}dd{font-weight:bold;margin:0}
+button{background:#194b2c;color:white;font:inherit;font-weight:bold;border:0;border-radius:12px;padding:16px;width:100%}
+button:disabled{opacity:.55}a{color:#215931}
+</style>
+<main>
+<strong>pathify</strong>
+<p id="status" role="status">Checking the hike…</p>
+<section hidden>
+<h1></h1>
+<dl>
+<div><dt>Distance</dt><dd id="distance"></dd></div>
+<div><dt>Climb</dt><dd id="climb"></dd></div>
+<div><dt>Cheers</dt><dd id="count"></dd></div>
+</dl>
+<p><a id="position" hidden rel="noreferrer noopener" target="_blank">View last position on OpenStreetMap ↗</a></p>
+<button hidden>Send a cheer</button>
+<p id="feedback" role="status"></p>
+</section>
+</main>
+<script src="/viewer.js"></script>
+</html>

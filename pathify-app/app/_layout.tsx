@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Slot } from "expo-router";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, Platform } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -17,12 +17,16 @@ import {
 } from "@expo-google-fonts/work-sans";
 import { ToastProvider } from "../components/ToastProvider";
 import { AuthProvider } from "../context/AuthContext";
+import { UnitPreferencesProvider } from "../context/UnitPreferencesContext";
 import { HikeProvider } from "../context/HikeContext";
 import { OfflineBanner } from "../components/OfflineBanner";
 import { THEME } from "../constants/Theme";
+import { initializeMapboxRuntime } from "../utils/mapboxRuntime";
+
+initializeMapboxRuntime();
 
 // Keep the splash screen visible while we fetch resources
-SplashScreen.preventAutoHideAsync();
+if (Platform.OS !== "web") void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
   const [loaded, error] = useFonts({
@@ -33,31 +37,36 @@ export default function RootLayout() {
     WorkSans_600SemiBold,
   });
 
+  const [fontTimeout, setFontTimeout] = useState(false);
   useEffect(() => {
-    if (loaded || error) {
-      SplashScreen.hideAsync();
-    }
+    if (loaded || error || Platform.OS === "web") return;
+    const timer = setTimeout(() => setFontTimeout(true), 4000);
+    return () => clearTimeout(timer);
   }, [loaded, error]);
 
   useEffect(() => {
     void SystemUI.setBackgroundColorAsync(THEME.surface);
   }, []);
 
-  if (!loaded && !error) {
+  if (!loaded && !error && !fontTimeout && Platform.OS !== "web") {
     return null;
   }
 
   return (
     <SafeAreaProvider>
-      <View style={styles.appShell}>
+      <View style={styles.appShell} onLayout={() => {
+        if (Platform.OS !== "web") void SplashScreen.hideAsync().catch(() => {});
+      }}>
         <StatusBar style="dark" backgroundColor={THEME.surface} />
         <AuthProvider>
-          <HikeProvider>
-            <ToastProvider>
-              <OfflineBanner />
-              <Slot />
-            </ToastProvider>
-          </HikeProvider>
+          <UnitPreferencesProvider>
+            <HikeProvider>
+              <ToastProvider>
+                {Platform.OS !== "web" && <OfflineBanner />}
+                <Slot />
+              </ToastProvider>
+            </HikeProvider>
+          </UnitPreferencesProvider>
         </AuthProvider>
       </View>
     </SafeAreaProvider>

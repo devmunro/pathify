@@ -40,6 +40,16 @@ if HTTPX_AVAILABLE:
 
 @unittest.skipUnless(HTTPX_AVAILABLE, "httpx is not installed in the local server environment")
 class HttpApiTests(unittest.TestCase):
+    def test_public_viewer_serves_private_shell_and_script(self):
+        client = TestClient(app)
+        response = client.get("/live/ba7b1f66-72eb-4104-8ff7-377509c58c1f")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(response.headers["referrer-policy"], "no-referrer")
+        self.assertIn("noindex", response.headers["x-robots-tag"])
+        self.assertIn('src="/viewer.js"', response.text)
+        self.assertEqual(client.get("/viewer.js").status_code, 200)
+
     def test_healthz_returns_ok(self):
         client = TestClient(app)
         response = client.get("/healthz")

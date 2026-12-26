@@ -30,6 +30,15 @@ jest.mock("expo-router", () => ({
   useFocusEffect: jest.fn((callback: () => void) => callback()),
 }));
 
+// Native task registration is integration-tested through injected adapters.
+// Unit tests default to a proven-stopped location task unless they override it.
+jest.mock("@/platform/location/backgroundLocation", () => ({
+  backgroundLocation: {
+    isBackgroundUpdatesRunning: jest.fn(async () => false),
+    stopBackgroundUpdates: jest.fn(async () => undefined),
+  },
+}));
+
 beforeEach(() => {
   mockAsyncStorageState.clear();
   mockSecureStoreState.clear();

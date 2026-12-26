@@ -49,6 +49,8 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(b
     token = credentials.credentials
     try:
         payload = decode_jwt(token)
+        if not ObjectId.is_valid(payload.get("user_id")):
+            raise HTTPException(status_code=401, detail="Invalid authenticated user")
         return {"user_id": payload["user_id"], "email": payload.get("email")}
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
@@ -68,6 +70,8 @@ async def get_current_user_record(current_user=Depends(get_current_user)):
     if not user_doc:
         raise HTTPException(status_code=401, detail="Authenticated user not found")
 
+    if user_doc.get("is_active") is False or user_doc.get("deletion_pending"):
+        raise HTTPException(status_code=403, detail="Account unavailable")
     user_doc["id"] = str(user_doc["_id"])
     return user_doc
 

@@ -69,6 +69,7 @@ jest.mock("@/utils/database", () => ({
 jest.mock("@/utils/database/recordingDatabase", () => ({
   getRecordingRepository: jest.fn(async () => ({
     getHikeSnapshot: mockGetHikeSnapshot,
+    getOwnedHikeSnapshot: mockGetHikeSnapshot,
     acknowledgePendingCompletionReview: mockAcknowledgePendingCompletionReview,
     pruneAbandonedDrafts: mockPruneAbandonedDrafts,
   })),
@@ -233,6 +234,7 @@ function recoveredRecording(ownerId: string, hikeId: string): RecoveredRecording
     points: [],
     session: {
       hikeId,
+      ownerId,
       deviceSessionId: `session-${ownerId}`,
       segmentId: `segment-${ownerId}`,
       nextSequence: 0,
@@ -617,7 +619,7 @@ describe("HikeContext recovery ownership", () => {
     const ownerAOperationalUpdater = mockOperationalUpdater;
 
     fireEvent.press(screen.getByTestId("finish"));
-    await waitFor(() => expect(mockGetHikeSnapshot).toHaveBeenCalledWith("hike-a"));
+    await waitFor(() => expect(mockGetHikeSnapshot).toHaveBeenCalledWith("hike-a", "owner-a"));
 
     mockRecoverDurableRecording.mockResolvedValueOnce({ kind: "none" });
     mockAuthState = { isHydrating: false, user: { id: "owner-b", email: "b@example.com" } };

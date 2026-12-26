@@ -1,11 +1,13 @@
 import React from "react";
 import { ShapeSource, LineLayer, CircleLayer } from "@rnmapbox/maps";
 import { THEME } from "@/constants/Theme";
+import type { RouteGeometryMode } from "@/utils/routeGeometry";
 
 interface PlanningLayerProps {
   isPlanning: boolean;
   plannedRoute: number[][];
-  planningSegments: number[][][];
+  planningWaypoints: number[][];
+  routeGeometryMode: RouteGeometryMode;
 }
 
 /**
@@ -14,49 +16,47 @@ interface PlanningLayerProps {
 export const PlanningLayer: React.FC<PlanningLayerProps> = ({ 
   isPlanning, 
   plannedRoute, 
-  planningSegments 
+  planningWaypoints,
+  routeGeometryMode,
 }) => {
   if (!isPlanning) return null;
 
   return (
     <>
-      <ShapeSource 
-        id="planned-source" 
-        shape={{ 
-          type: "FeatureCollection", 
-          features: [{ 
-            type: "Feature", 
-            properties: {}, 
-            geometry: { type: "LineString", coordinates: plannedRoute } 
-          }] 
-        }}
-      >
-        <LineLayer 
-          id="planned-line" 
-          style={{ 
-            lineColor: THEME.primary_fixed, 
-            lineWidth: 5, 
-            lineDasharray: [2, 1], 
-            lineCap: "round" 
-          }} 
-        />
-      </ShapeSource>
+      {plannedRoute.length >= 2 && (
+        <ShapeSource
+          id="planned-source"
+          shape={{
+            type: "FeatureCollection",
+            features: [{
+              type: "Feature",
+              properties: {},
+              geometry: { type: "LineString", coordinates: plannedRoute },
+            }],
+          }}
+        >
+          <LineLayer
+            id="planned-line"
+            style={{
+              lineColor: routeGeometryMode === "direct" ? THEME.error : THEME.primary_fixed,
+              lineWidth: 5,
+              lineDasharray: routeGeometryMode === "direct" ? [1, 2] : [2, 1],
+              lineCap: "round",
+            }}
+          />
+        </ShapeSource>
+      )}
       
       <ShapeSource 
         id="waypoints-source" 
         shape={{ 
           type: "FeatureCollection" as const, 
-          features: (planningSegments.map((seg, i) => ({
+          features: planningWaypoints.map((waypoint, index) => ({
             type: "Feature" as const,
-            id: `wp-${i}`,
-            properties: { index: i },
-            geometry: { type: "Point" as const, coordinates: seg[0] }
-          })) as any[]).concat(planningSegments.length > 0 ? [{
-            type: "Feature" as const,
-            id: `wp-last`,
-            properties: { index: planningSegments.length },
-            geometry: { type: "Point" as const, coordinates: planningSegments[planningSegments.length - 1][planningSegments[planningSegments.length - 1].length - 1] }
-          }] : [])
+            id: `wp-${index}`,
+            properties: { index },
+            geometry: { type: "Point" as const, coordinates: waypoint },
+          })),
         }}
       >
         <CircleLayer 

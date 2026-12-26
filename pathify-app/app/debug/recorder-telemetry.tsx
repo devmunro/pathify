@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useHike } from "@/context/HikeContext";
+import { useAuth } from "@/context/AuthContext";
 import { THEME } from "@/constants/Theme";
 import { getLocalStorageTelemetry, type LocalStorageTelemetry } from "@/utils/database/storageTelemetry";
 import { formatAccuracy, formatStorageSize } from "@/utils/debugTelemetry";
@@ -13,6 +14,7 @@ export default function RecorderTelemetryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { recordingState, gpsTelemetry } = useHike();
+  const { user } = useAuth();
   const [storage, setStorage] = useState<LocalStorageTelemetry>({
     available: false,
     databaseFileSizeBytes: null,
@@ -20,8 +22,12 @@ export default function RecorderTelemetryScreen() {
   });
 
   const refresh = useCallback(async () => {
-    setStorage(await getLocalStorageTelemetry());
-  }, []);
+    if (!user?.id) {
+      setStorage({ available: false, databaseFileSizeBytes: null, pendingOutboxCount: null });
+      return;
+    }
+    setStorage(await getLocalStorageTelemetry(user.id));
+  }, [user?.id]);
 
   useFocusEffect(
     useCallback(() => {

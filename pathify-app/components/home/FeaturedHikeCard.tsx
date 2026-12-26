@@ -4,6 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { THEME } from "@/constants/Theme";
 import { getDistance } from "../../utils/geo";
 import type { HikeSummary, UserCoordinates } from "@/types/domain";
+import { useUnitFormatter } from "@/context/UnitPreferencesContext";
 
 interface FeaturedHikeCardProps {
   featuredHike: HikeSummary | null;
@@ -52,15 +53,28 @@ type FeaturedHikeContentProps = Pick<FeaturedHikeCardProps, "userCoords" | "togg
   featuredHike: HikeSummary;
 };
 
-const FeaturedHikeContent: React.FC<FeaturedHikeContentProps> = ({ featuredHike, userCoords, toggleFave, isFaved }) => (
+const FeaturedHikeContent: React.FC<FeaturedHikeContentProps> = ({ featuredHike, userCoords, toggleFave, isFaved }) => {
+  const formatter = useUnitFormatter();
+  const proximityMeters = userCoords && featuredHike.path.length > 0
+    ? getDistance(
+      userCoords.latitude,
+      userCoords.longitude,
+      featuredHike.path[0].lat,
+      featuredHike.path[0].lng
+    )
+    : null;
+
+  return (
   <View style={styles.featuredOverlay}>
     <View style={styles.badgeRow}>
       <View style={styles.featuredBadge}>
         <Text style={styles.badgeText}>FEATURED TRAIL</Text>
       </View>
-      {userCoords && featuredHike.path.length > 0 && (
-        <View style={[styles.proximityBadge, getDistance(userCoords.latitude, userCoords.longitude, featuredHike.path[0].lat, featuredHike.path[0].lng) < 500 ? { backgroundColor: THEME.success } : {}]}>
-          <Text style={styles.badgeText}>{(getDistance(userCoords.latitude, userCoords.longitude, featuredHike.path[0].lat, featuredHike.path[0].lng) / 1000).toFixed(1)}km AWAY</Text>
+      {proximityMeters !== null && (
+        <View style={[styles.proximityBadge, proximityMeters < 500 ? { backgroundColor: THEME.success } : {}]}>
+          <Text style={styles.badgeText}>
+            {formatter.distanceMeters(proximityMeters, { maximumFractionDigits: 1 }).text.toUpperCase()} AWAY
+          </Text>
         </View>
       )}
     </View>
@@ -75,15 +89,18 @@ const FeaturedHikeContent: React.FC<FeaturedHikeContentProps> = ({ featuredHike,
     <View style={styles.statsRow}>
       <View style={styles.statItem}>
         <Text style={styles.statLabel}>DISTANCE</Text>
-        <Text style={styles.statValue}>{featuredHike.distance_km ? `${featuredHike.distance_km.toFixed(1)} km` : "N/A"}</Text>
+        <Text style={styles.statValue}>
+          {formatter.distanceKilometers(featuredHike.distance_km, { maximumFractionDigits: 1 }).text}
+        </Text>
       </View>
       <View style={styles.statItem}>
         <Text style={styles.statLabel}>ELEVATION</Text>
-        <Text style={styles.statValue}>{featuredHike.elevation_gain_m !== undefined && featuredHike.elevation_gain_m !== null ? `${featuredHike.elevation_gain_m.toFixed(0)} m` : "N/A"}</Text>
+        <Text style={styles.statValue}>{formatter.elevationMeters(featuredHike.elevation_gain_m).text}</Text>
       </View>
     </View>
   </View>
-);
+  );
+};
 
 const styles = StyleSheet.create({
   featuredCard: {
