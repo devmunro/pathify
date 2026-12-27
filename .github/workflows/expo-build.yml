@@ -13,7 +13,8 @@ on:
 
 concurrency:
   group: pathify-m0-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep an in-flight build available for download and diagnosis.
+  cancel-in-progress: false
 
 jobs:
   mobile-quality:
@@ -148,3 +149,11 @@ jobs:
           name: android-production-build
           path: pathify-app/*.apk
           if-no-files-found: error
+      - name: Verify APK metadata
+        working-directory: pathify-app
+        shell: bash
+        run: |
+          APK="$(find . -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$APK"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort | tail -1)"
+          "$AAPT" dump badging "$APK" | grep -q "package: name='com.highforce.pathify'"
