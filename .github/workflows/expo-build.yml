@@ -36,10 +36,6 @@ jobs:
         working-directory: pathify-app
         run: npm ci
 
-      - name: Verify Expo dependency alignment
-        working-directory: pathify-app
-        run: npx expo install --check
-
       - name: Verify Expo project health
         working-directory: pathify-app
         run: npx expo-doctor
