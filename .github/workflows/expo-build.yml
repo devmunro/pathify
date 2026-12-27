@@ -121,6 +121,11 @@ jobs:
         working-directory: pathify-app
         run: npm ci
 
+      - name: 🔐 Validate required Mapbox build secret
+        env:
+          MAPBOX_TOKEN: ${{ secrets.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN }}
+        run: test -n "$MAPBOX_TOKEN" && test "${MAPBOX_TOKEN#pk.}" != "$MAPBOX_TOKEN"
+
       - name: 🏗 Build Android Production
         working-directory: pathify-app
         run: npx eas-cli@latest build --platform android --profile production --local --non-interactive

@@ -12,7 +12,7 @@ describe("offline map privacy and attribution contracts", () => {
     const runtime = source("utils/mapboxRuntime.native.ts");
     const rootLayout = source("app/_layout.tsx");
     expect(runtime).toContain("Mapbox.setTelemetryEnabled(false)");
-    expect(rootLayout).toContain("initializeMapboxRuntime();");
+    expect(rootLayout).toContain("initializeMapboxRuntime()");
   });
 
   it("keeps logo and attribution explicitly visible on every native Mapbox screen", () => {

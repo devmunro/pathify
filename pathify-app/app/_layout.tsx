@@ -23,7 +23,7 @@ import { OfflineBanner } from "../components/OfflineBanner";
 import { THEME } from "../constants/Theme";
 import { initializeMapboxRuntime } from "../utils/mapboxRuntime";
 
-initializeMapboxRuntime();
+const mapboxReady = Platform.OS === "web" ? Promise.resolve(true) : initializeMapboxRuntime();
 
 // Keep the splash screen visible while we fetch resources
 if (Platform.OS !== "web") void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -38,6 +38,15 @@ export default function RootLayout() {
   });
 
   const [fontTimeout, setFontTimeout] = useState(false);
+  const [mapboxInitialized, setMapboxInitialized] = useState(Platform.OS === "web");
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    let active = true;
+    void Promise.resolve(mapboxReady).then((ready) => {
+      if (active) setMapboxInitialized(ready);
+    });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     if (loaded || error || Platform.OS === "web") return;
     const timer = setTimeout(() => setFontTimeout(true), 4000);
@@ -48,7 +57,7 @@ export default function RootLayout() {
     void SystemUI.setBackgroundColorAsync(THEME.surface);
   }, []);
 
-  if (!loaded && !error && !fontTimeout && Platform.OS !== "web") {
+  if ((!loaded && !error && !fontTimeout && Platform.OS !== "web") || !mapboxInitialized) {
     return null;
   }
 
