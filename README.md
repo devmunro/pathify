@@ -1,58 +1,63 @@
 # Pathify 🏔️
 
-**Your next adventure is just a few steps away.**
+**Discover a trail, plan a route, and keep a record of the hike.**
 
-Pathify is a modern hiking and adventure companion app designed for explorers. Discover breathtaking trails, plan custom routes with precision, and track your outdoor journeys in a sleek, professional interface.
+Pathify is a hiking companion app with a React Native and Expo mobile client, a FastAPI backend, and MongoDB storage.
 
-<img src="https://github.com/user-attachments/assets/830f50ff-a6d3-4e1b-834e-2e38532cad8a" width="500" alt="Pathify Showcase" />
+<img src="https://github.com/user-attachments/assets/830f50ff-a6d3-4e1b-834e-2e38532cad8a" width="500" alt="Pathify hiking app screens" />
 
-## ✨ Features
+## Features
 
-- **Trail Discovery**: Explore curated "Featured Trails" and discover hidden gems near you.
-- **Interactive Route Planning**: Create custom hiking paths directly on a high-detail map.
-- **Activity Tracking**: Keep a beautiful log of your past hikes, including 
+- Browse featured hikes and explore mapped trails.
+- Plan and save custom routes.
+- Record GPS tracks and review past hikes.
+- Sign in and manage routes through the API.
 
-## 🚀 Tech Stack
+## Tech stack
 
-### Frontend
-- **React Native / Expo**: Cross-platform mobile architecture.
-- **Expo Router**: Modern file-based routing.
-- **Mapbox / React Native Maps**: High-performance interactive mapping.
+- **Mobile:** React Native, Expo, Expo Router, Mapbox and React Native Maps.
+- **API:** Python, FastAPI, MongoDB and Motor.
 
-### Backend
-- **Python (Flask / FastAPI)**: Robust and scalable API layer.
-- **MongoDB**: Flexible NoSQL document storage for trail and user data.
+## Run locally
 
-## 🛠️ Getting Started
+### Mobile app
 
-### Prerequisites
-- Node.js (v18+)
-- Python (v3.10+)
-- Expo Go app on your mobile device
+From the repository root:
 
-### Installation
+```bash
+cd pathify-app
+npm install
+npx expo start
+```
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/devmunro/pathify.git
-   cd Pathify
-   ```
+Open the app with Expo Go or an available simulator.
 
-2. **Frontend Setup**:
-   ```bash
-   cd pathify-app
-   npm install
-   npx expo start
-   ```
+### API
 
-3. **Backend Setup**:
-   ```bash
-   cd server
-   python -m venv .venv
-   source .venv/bin/activate # On Windows: .venv\Scripts\activate
-   pip install -r requirements.txt
-   python app.py
-   ```
+In a second terminal, from the repository root:
+
+```bash
+cd server
+python -m venv .venv
+```
+
+Activate the environment, then install dependencies and start the API:
+
+```bash
+# macOS / Linux
+source .venv/bin/activate
+
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+```
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+The API needs `MONGODB_URI` and `JWT_SECRET`. Google sign-in also needs the relevant Google client ID. Set these in `server/.env`; see `server/core/config.py` for the available configuration.
 
 ---
-Made with ❤️ by [DevMunro](https://github.com/devmunro)
+
+Made with ❤️ by [David Munro](https://github.com/devmunro)
