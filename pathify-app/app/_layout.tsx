@@ -43,7 +43,7 @@ export default function RootLayout() {
     if (Platform.OS === "web") return;
     let active = true;
     void Promise.resolve(mapboxReady).then((ready) => {
-      if (active) setMapboxInitialized(ready);
+      if (active) setMapboxInitialized(Boolean(ready));
     });
     return () => { active = false; };
   }, []);
