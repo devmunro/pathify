@@ -126,6 +126,11 @@ jobs:
           MAPBOX_TOKEN: ${{ secrets.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN }}
         run: test -n "$MAPBOX_TOKEN" && test "${MAPBOX_TOKEN#pk.}" != "$MAPBOX_TOKEN"
 
+      - name: 🔐 Reject deprecated Render API endpoint
+        env:
+          API_URL: ${{ secrets.EXPO_PUBLIC_API_URL }}
+        run: test -n "$API_URL" && ! printf '%s' "$API_URL" | grep -Eiq '(^|//)[^/]*onrender\.com([/:]|$)'
+
       - name: 🏗 Build Android Production
         working-directory: pathify-app
         run: npx eas-cli@latest build --platform android --profile production --local --non-interactive
