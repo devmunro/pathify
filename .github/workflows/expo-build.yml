@@ -142,6 +142,19 @@ jobs:
           EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID }}
           EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
 
+  deploy-api-fly:
+    name: Deploy API (Fly.io)
+    runs-on: ubuntu-latest
+    needs: [mobile-quality, backend-mongo-integration]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.FLY_DEPLOY_ENABLED == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - name: Deploy FastAPI server
+        run: flyctl deploy --remote-only --config fly.toml
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
       - name: 📤 Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
