@@ -59,16 +59,16 @@ export default function RootLayout() {
         if (Platform.OS !== "web") void SplashScreen.hideAsync().catch(() => {});
       }}>
         <StatusBar style="dark" backgroundColor={THEME.surface} />
-        {pathname === "/" ? <Slot /> : <AuthProvider>
+        <AuthProvider>
           <UnitPreferencesProvider>
             <HikeProvider>
               <ToastProvider>
-                {Platform.OS !== "web" && <OfflineBanner />}
+                {pathname !== "/" && Platform.OS !== "web" && <OfflineBanner />}
                 <Slot />
               </ToastProvider>
             </HikeProvider>
           </UnitPreferencesProvider>
-        </AuthProvider>}
+        </AuthProvider>
       </View>
     </SafeAreaProvider>
   );
