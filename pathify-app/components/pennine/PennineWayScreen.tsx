@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -6,6 +6,7 @@ import {
   useWindowDimensions,
   Modal,
   ActivityIndicator,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -26,7 +27,13 @@ type MapStatus = "loading" | "ready" | "preview" | "error";
 
 export default function PennineWayScreen() {
   const { width, height } = useWindowDimensions();
-  const wide = width >= 880;
+  // Expo static rendering cannot know the browser viewport. Match the initial
+  // server/client tree, then apply the desktop layout after hydration.
+  const [viewportReady, setViewportReady] = useState(Platform.OS !== "web");
+  useEffect(() => {
+    setViewportReady(true);
+  }, []);
+  const wide = viewportReady && width >= 880;
   const router = useRouter();
   const auth = useAuth();
   const { progress, updateProgress, token, saveToken, loaded, storageError } =

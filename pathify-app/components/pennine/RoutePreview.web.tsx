@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useWindowDimensions } from "react-native";
 import {
   bowes,
@@ -17,7 +18,11 @@ export default function RoutePreview({
   onSelectStage: (id: number | "bowes") => void;
 }) {
   const { width } = useWindowDimensions();
-  const compact = width < 650;
+  const [viewportReady, setViewportReady] = useState(false);
+  useEffect(() => {
+    setViewportReady(true);
+  }, []);
+  const compact = !viewportReady || width < 650;
   const coordinates = getSelection(selection).coordinates;
   const [[west, south], [east, north]] = boundsOf(coordinates);
   const scale = Math.min(
