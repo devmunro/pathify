@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Slot } from "expo-router";
+import { Slot, usePathname } from "expo-router";
 import { View, StyleSheet, Platform } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
@@ -29,6 +29,7 @@ initializeMapboxRuntime();
 if (Platform.OS !== "web") void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
+  const pathname = usePathname();
   const [loaded, error] = useFonts({
     Epilogue_400Regular,
     Epilogue_700Bold,
@@ -58,7 +59,7 @@ export default function RootLayout() {
         if (Platform.OS !== "web") void SplashScreen.hideAsync().catch(() => {});
       }}>
         <StatusBar style="dark" backgroundColor={THEME.surface} />
-        <AuthProvider>
+        {pathname === "/" ? <Slot /> : <AuthProvider>
           <UnitPreferencesProvider>
             <HikeProvider>
               <ToastProvider>
@@ -67,7 +68,7 @@ export default function RootLayout() {
               </ToastProvider>
             </HikeProvider>
           </UnitPreferencesProvider>
-        </AuthProvider>
+        </AuthProvider>}
       </View>
     </SafeAreaProvider>
   );
