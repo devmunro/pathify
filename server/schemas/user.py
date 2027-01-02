@@ -47,6 +47,7 @@ class UserOut(UserBase):
     created_at: datetime
     last_login: datetime
     provider: str
+    email_verified: bool = False
 
     model_config = {
         "from_attributes": True,

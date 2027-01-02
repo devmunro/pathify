@@ -4,6 +4,8 @@ from uuid import UUID, uuid4
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 import asyncio
 from contextlib import suppress
 from fastapi.middleware.cors import CORSMiddleware
@@ -124,6 +126,9 @@ async def live_privacy_headers(request: Request, call_next):
     response = await call_next(request)
     if "/live/" in request.url.path:
         response.headers.update(_LIVE_HEADERS)
+    if request.url.path.startswith("/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 
@@ -137,6 +142,14 @@ async def live_page(share_id: UUID):
 @app.get("/viewer.js", include_in_schema=False)
 async def viewer_script():
     return FileResponse(Path(__file__).with_name("viewer.js"), media_type="text/javascript")
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_auth_validation_error(request: Request, exc: RequestValidationError):
+    # Default Pydantic validation output may include raw rejected passwords or tokens.
+    if request.url.path.startswith("/auth/"):
+        return JSONResponse(status_code=422, content={"detail": "Check the authentication fields and try again."})
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(HTTPException)

@@ -12,6 +12,7 @@ from core.config import (
     GOOGLE_CLIENT_IDS,
     IS_PRODUCTION,
     JWT_SECRET,
+    LOCAL_EMAIL_AUTH_ENABLED,
     LIVE_CHEER_RATE_LIMIT_ATTEMPTS,
     LIVE_CHEER_RATE_LIMIT_WINDOW_SECONDS,
     MONGODB_URI,
@@ -29,8 +30,8 @@ def validate_runtime_config() -> None:
     if not MONGODB_URI:
         raise RuntimeError("MONGODB_URI must be configured")
 
-    if not GOOGLE_CLIENT_IDS:
-        raise RuntimeError("At least one Google client ID must be configured")
+    if not GOOGLE_CLIENT_IDS and not (LOCAL_EMAIL_AUTH_ENABLED and not IS_PRODUCTION):
+        raise RuntimeError("At least one Google client ID or explicit private-preview email auth must be configured")
 
     if AUTH_RATE_LIMIT_ATTEMPTS <= 0 or AUTH_RATE_LIMIT_WINDOW_SECONDS <= 0:
         raise RuntimeError("Auth rate limit configuration must be positive")
@@ -41,6 +42,8 @@ def validate_runtime_config() -> None:
         raise RuntimeError("Live cheer rate limit configuration must be positive")
 
     if IS_PRODUCTION:
+        if LOCAL_EMAIL_AUTH_ENABLED:
+            raise RuntimeError("Local email/password is a private-preview feature until email ownership is verified")
         if DEV_AUTH_ENABLED:
             raise RuntimeError("DEV_AUTH_ENABLED must be false in production")
         if not CORS_ALLOWED_ORIGINS:

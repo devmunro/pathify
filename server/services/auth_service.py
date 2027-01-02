@@ -46,5 +46,6 @@ def build_user_response(user_doc: dict, *, last_login=None, fallback_provider: s
         role=user_doc.get("role", "user"),
         created_at=user_doc["created_at"],
         last_login=last_login or user_doc.get("last_login") or datetime.now(timezone.utc),
+        email_verified=user_doc.get("email_verified") is True,
         provider=user_doc.get("provider", fallback_provider),
     )

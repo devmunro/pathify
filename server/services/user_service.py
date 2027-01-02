@@ -17,6 +17,7 @@ def serialize_user_doc(user_doc: dict) -> UserOut:
         role=user_doc.get("role", "user"),
         created_at=user_doc.get("created_at"),
         last_login=user_doc.get("last_login"),
+        email_verified=user_doc.get("email_verified") is True,
         provider=user_doc.get("provider", "local"),
     )
 

@@ -84,6 +84,37 @@ describe("api auth", () => {
     await expect(SecureStore.getItemAsync("user_token")).resolves.toBe("token-123");
   });
 
+  it("stores only the Pathify session after successful email sign-in", async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ access_token: "pathify-session", user: { id: "u1", email: "walker@example.com" } }),
+    });
+    await api.auth.loginWithEmail(" Walker@Example.com ", "secure-password");
+    expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("/auth/login/email"), expect.objectContaining({
+      method: "POST", body: JSON.stringify({ email: "walker@example.com", password: "secure-password" }),
+    }));
+    await expect(SecureStore.getItemAsync("user_token")).resolves.toBe("pathify-session");
+  });
+
+  it("does not persist a session on private-preview registration", async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: "registration_complete", email_verified: false }),
+    });
+    await expect(api.auth.registerWithEmail(" Walker ", "walker@example.com", "secure-password"))
+      .resolves.toEqual({ status: "registration_complete", email_verified: false });
+    await expect(SecureStore.getItemAsync("user_token")).resolves.toBeNull();
+  });
+
+  it("fails closed on an incomplete or rejected sign-in without storing credentials", async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ user: { id: "u1" } }) });
+    await expect(api.auth.loginWithEmail("walker@example.com", "wrong")).rejects.toMatchObject({ type: "AUTH" });
+    await expect(SecureStore.getItemAsync("user_token")).resolves.toBeNull();
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 401 });
+    await expect(api.auth.loginWithEmail("walker@example.com", "wrong")).rejects.toMatchObject({ type: "AUTH" });
+    await expect(SecureStore.getItemAsync("user_token")).resolves.toBeNull();
+  });
+
   it("throws auth errors for unauthorized profile fetches", async () => {
     (global.fetch as jest.Mock).mockResolvedValue({
       ok: false,

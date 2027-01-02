@@ -144,6 +144,50 @@ const setCachedData = async <T>(endpoint: string, data: T, isPrivate: boolean, o
   }
 };
 
+type AuthSessionResponse = { access_token: string; user: StoredUser };
+export type AuthProviders = { email: boolean; registration: boolean; email_verification: boolean; google: boolean };
+
+async function authRequest<T>(endpoint: string, body?: object): Promise<T> {
+  const url = `${getApiBase()}/auth/${endpoint}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25_000);
+  try {
+    const response = await fetch(url, {
+      method: body ? "POST" : "GET",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const status = response.status;
+      const message = status === 429 ? "Too many attempts. Try again later."
+        : status === 503 ? "Authentication is temporarily unavailable."
+        : status === 403 ? "Use your original sign-in method to verify this account."
+        : status === 401 ? "Check your sign-in details and try again."
+        : status === 422 ? "Check the fields and try again."
+        : status === 409 ? "Account identity changed. Please try again."
+        : "Authentication could not be completed. Please try again.";
+      throw new PathifyError(message, status, status === 401 || status === 403 ? "AUTH" : "SERVER");
+    }
+    return await response.json() as T;
+  } catch (error) {
+    if (error instanceof PathifyError) throw error;
+    throw new PathifyError("Couldn't reach Pathify. Check your connection and try again.", 0, "NETWORK");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function storeAuthResponse(data: AuthSessionResponse): Promise<AuthSessionResponse> {
+  if (typeof data?.access_token !== "string" || !data.access_token
+    || typeof data?.user?.id !== "string" || !data.user.id) {
+    throw new PathifyError("Sign-in returned an incomplete session.", 0, "AUTH");
+  }
+  await persistSession(data.access_token, data.user);
+  return data;
+}
+
 /**
  * Pathify API Client
  * Centralized utility for handling authentication, hike data, and user profiles.
@@ -169,28 +213,22 @@ export const api = {
     },
   },
   auth: {
-    loginWithGoogle: async (id_token: string): Promise<{ access_token: string; user: StoredUser }> => {
-      const url = `${getApiBase()}/auth/login/google`;
-      logger.debug("Starting Google login request", { url });
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id_token }),
-        });
-        if (!response.ok) {
-          logger.warn("Google login request failed", { status: response.status });
-          throw new Error("Login failed");
-        }
-        const data = await response.json();
-        if (data?.access_token) {
-          await persistSession(data.access_token, data.user);
-        }
-        return data;
-      } catch (err) {
-        logger.error("Google login network error", err);
-        throw err;
+    providers: async (): Promise<AuthProviders> => {
+      const data = await authRequest<AuthProviders>("providers");
+      return { email: data.email === true, registration: data.registration === true, email_verification: data.email_verification === true, google: data.google === true };
+    },
+    loginWithGoogle: async (id_token: string, nonce?: string): Promise<AuthSessionResponse> =>
+      storeAuthResponse(await authRequest<AuthSessionResponse>("login/google", { id_token, ...(nonce ? { nonce } : {}) })),
+    loginWithEmail: async (email: string, password: string): Promise<AuthSessionResponse> =>
+      storeAuthResponse(await authRequest<AuthSessionResponse>("login/email", { email: email.trim().toLowerCase(), password })),
+    registerWithEmail: async (name: string, email: string, password: string): Promise<{ status: "registration_complete"; email_verified: false }> => {
+      const result = await authRequest<{ status: "registration_complete"; email_verified: false }>("register/email", {
+        name: name.trim(), email: email.trim().toLowerCase(), password,
+      });
+      if (result?.status !== "registration_complete" || result.email_verified !== false) {
+        throw new PathifyError("Registration returned an incomplete response.", 0, "SERVER");
       }
+      return result;
     },
     /**
      * Development login for testing purposes.

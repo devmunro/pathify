@@ -89,3 +89,9 @@ if not JWT_SECRET:
     print("CRITICAL: JWT_SECRET is missing from environment variables! Auth will fail.")
 
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+
+# Email/password is intentionally limited to development and private preview
+# until verified email ownership and recovery are implemented.
+LOCAL_EMAIL_AUTH_ENABLED = _parse_bool_env(
+    "LOCAL_EMAIL_AUTH_ENABLED", default=False
+)

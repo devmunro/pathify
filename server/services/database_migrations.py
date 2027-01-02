@@ -7,7 +7,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import OperationFailure
 
 
-MIGRATION_VERSION = "20260817_08_completion_publication"
+MIGRATION_VERSION = "20270102_09_local_auth_identity"
 MIGRATIONS_COLLECTION = "pathify_schema_migrations"
 UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 SHA256_PATTERN = "^[0-9a-f]{64}$"
@@ -749,7 +749,19 @@ for strict_collection_name in (
     }
 
 COLLECTION_INDEXES: dict[str, list[tuple[list[tuple[str, int]], dict[str, Any]]]] = {
-    "users": [([("email", ASCENDING)], {"name": "users_email"})],
+    "users": [
+        ([("email", ASCENDING)], {"name": "users_email"}),
+        ([("email_canonical", ASCENDING)], {
+            "name": "users_canonical_email",
+            "unique": True,
+            "partialFilterExpression": {"email_canonical": {"$type": "string"}},
+        }),
+        ([("google_id", ASCENDING)], {
+            "name": "users_google_identity",
+            "unique": True,
+            "partialFilterExpression": {"google_id": {"$type": "string"}},
+        }),
+    ],
     "hikes": [
         ([("user_id", ASCENDING), ("start_time", DESCENDING)], {"name": "hikes_owner_start_time"}),
         (
